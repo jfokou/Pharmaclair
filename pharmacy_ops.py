@@ -396,7 +396,8 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                     if take > 0:
                         ucost = l["purchase_cost"] if l["purchase_cost"] is not None else 0
                         vreg = d["vat_regime"] or "exempt"
-                        lines.append((drug_id, l["id"], take, d["price"], ucost, vreg, f"{d['name']} (Lot {l['lot_no']} - Exp {l['expiry']})"))
+                        exp_fr = compute_expiry_info(l["expiry"], l["expiry_date"])["expiry_fr"]
+                        lines.append((drug_id, l["id"], take, d["price"], ucost, vreg, f"{d['name']} (Lot {l['lot_no']} - Exp {exp_fr})"))
                         if regime == "psychotropic":
                             psychotropic_lines.append((drug_id, l["id"], take))
                         total_cost += ucost * take
@@ -410,17 +411,46 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                     raise Conflict(f"Stock insuffisant ou lots périmés pour : {d['name']} (manque {needed} boîte(s))")
                 total += d["price"] * qty
 
-            # Contrôle réglementaire ordonnance / psychotropes (P0.4)
+            # Contrôle réglementaire ordonnance / psychotropes (P0.4 + Complément 3)
             pinfo = prescription_info or {}
-            if needs_prescription and not prescription_id:
+            presc_row = None
+            prescribed_ids = set()
+            if prescription_id:
+                presc_row = c.execute(
+                    "SELECT id, drug_id, items_json, delivered_items_json, refills_left, status FROM prescriptions WHERE id=? AND pharmacy_id=?",
+                    (prescription_id, ph)
+                ).fetchone()
+                if not presc_row:
+                    raise Denied("Ordonnance introuvable dans votre organisation.")
+                try:
+                    p_items = json.loads(presc_row["items_json"] or "[]")
+                except Exception:
+                    p_items = []
+                prescribed_ids = {int(x["drug_id"]) for x in p_items if x.get("drug_id")}
+                if not prescribed_ids and presc_row["drug_id"]:
+                    prescribed_ids = {int(presc_row["drug_id"])}
+                for did_sold, _, _, _, _, _, _ in lines:
+                    dr_reg = c.execute("SELECT name, prescription_regime FROM drugs WHERE id=? AND pharmacy_id=?", (did_sold, ph)).fetchone()
+                    if dr_reg and (dr_reg["prescription_regime"] or "free") in ("prescription", "psychotropic"):
+                        if did_sold not in prescribed_ids:
+                            raise Conflict(f"Le médicament « {dr_reg['name']} » ne figure pas sur l'ordonnance #{prescription_id}.")
+            elif needs_prescription:
                 if not (pinfo.get("patient_name") and pinfo.get("doctor_name") and pinfo.get("prescription_date")):
                     raise Conflict("Ordonnance obligatoire : renseignez le patient, le médecin prescripteur et la date de l'ordonnance.")
             if needs_psychotropic and not (pinfo.get("register_no")):
                 raise Conflict("Ordonnancier obligatoire : saisissez le numéro d'ordonnancier pour ce produit psychotrope / stupéfiant.")
 
             total_after_discount = max(0, total - int(discount))
-            ins_part = max(0, min(total_after_discount, int(insurer_part or 0)))
-            pat_part = total_after_discount - ins_part if patient_part is None else int(patient_part)
+            if insurer_id:
+                ins_row = c.execute("SELECT default_coverage_pct FROM insurers WHERE id=? AND pharmacy_id=?", (int(insurer_id), ph)).fetchone()
+                if not ins_row:
+                    raise Denied("Organisme payeur introuvable dans votre organisation.")
+                cov_pct = int(ins_row["default_coverage_pct"] or 0)
+                ins_part = int(round(total_after_discount * cov_pct / 100.0))
+                pat_part = total_after_discount - ins_part
+            else:
+                ins_part = max(0, min(total_after_discount, int(insurer_part or 0)))
+                pat_part = total_after_discount - ins_part if patient_part is None else int(patient_part)
 
             paid_amt = pat_part if paid is None else int(paid)
             if paid_amt < pat_part:
@@ -456,12 +486,25 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                 """, (ph, bid, sid, did, lid, q, pinfo.get("patient_name", ""), pinfo.get("doctor_name", ""),
                       pinfo.get("prescription_date", ""), pinfo.get("register_no", ""), u["id"], now()))
 
-            if prescription_id:
-                presc = c.execute("SELECT refills_left FROM prescriptions WHERE id=? AND pharmacy_id=?", (prescription_id, ph)).fetchone()
-                if presc and presc["refills_left"] > 0:
-                    new_refills = presc["refills_left"] - 1
+            if prescription_id and presc_row:
+                try:
+                    prev_deliv = set(int(x) for x in json.loads(presc_row["delivered_items_json"] or "[]"))
+                except Exception:
+                    prev_deliv = set()
+                sold_ids = {int(ln[0]) for ln in lines}
+                all_deliv = prev_deliv | (sold_ids & prescribed_ids)
+                if prescribed_ids and not prescribed_ids.issubset(all_deliv):
+                    c.execute(
+                        "UPDATE prescriptions SET delivered_items_json=?, status='partial' WHERE id=? AND pharmacy_id=?",
+                        (json.dumps(sorted(all_deliv)), prescription_id, ph)
+                    )
+                elif presc_row["refills_left"] > 0:
+                    new_refills = presc_row["refills_left"] - 1
                     new_status = "completed" if new_refills == 0 else "active"
-                    c.execute("UPDATE prescriptions SET refills_left=?, status=? WHERE id=? AND pharmacy_id=?", (new_refills, new_status, prescription_id, ph))
+                    c.execute(
+                        "UPDATE prescriptions SET refills_left=?, status=?, delivered_items_json='[]' WHERE id=? AND pharmacy_id=?",
+                        (new_refills, new_status, prescription_id, ph)
+                    )
 
             c.execute("COMMIT")
         except Exception:
@@ -818,7 +861,7 @@ def list_prescriptions_for_pos(c, u):
             FROM prescriptions p
             JOIN customers c ON c.id=p.customer_id AND c.pharmacy_id=p.pharmacy_id
             JOIN drugs d ON d.id=p.drug_id AND d.pharmacy_id=p.pharmacy_id
-            WHERE p.pharmacy_id=? AND p.status IN ('active','pending_validation')
+            WHERE p.pharmacy_id=? AND p.status IN ('active','pending_validation','partial')
             ORDER BY p.id DESC LIMIT 50
         """, (ph,)).fetchall()
         out = []
@@ -891,8 +934,25 @@ AUDIT_ACTION_LABELS = {
     "approval_review": "Décision d'approbation",
     "expense_create": "Saisie de charge",
     "lot_status_change": "Changement statut de lot",
+    "lot_location_update": "Changement d'emplacement",
     "subscription_renew": "Renouvellement abonnement",
     "drug_upsert": "Création / Modification médicament",
+    "insurer_create": "Création d'un organisme payeur",
+    "insurance_paid": "Règlement créance assurance",
+    "prescription_intake": "Saisie d'ordonnance",
+    "prescription_validate": "Validation d'ordonnance",
+    "approval_submit": "Soumission d'une demande",
+    "user_update": "Modification d'un employé",
+    "branch_create": "Création d'une succursale",
+    "task_create": "Assignation d'une tâche",
+    "task_complete": "Tâche terminée",
+    "cash_register_open": "Ouverture de caisse",
+    "cash_closing": "Clôture de caisse",
+    "supplier_create": "Création fournisseur",
+    "po_create": "Émission bon de commande",
+    "destruction_pv_create": "PV de destruction des périmés",
+    "supplier_return_create": "Retour fournisseur",
+    "supplier_return_credit": "Avoir fournisseur",
     "login": "Connexion réussie",
     "login_failed": "Échec de connexion",
     "account_locked": "Compte verrouillé",
@@ -940,6 +1000,27 @@ def _format_audit_sentence(action, data_str):
         return f"Compte verrouillé après tentatives répétées ({d.get('username', '')}) — IP: {d.get('ip', '-')}"
     if action == "logout":
         return f"Déconnexion volontaire — IP: {d.get('ip', '-')}"
+    if action == "insurer_create":
+        return f"Nouvel organisme : {d.get('name', '')} ({d.get('coverage_pct', 80)} %)"
+    if action == "prescription_intake":
+        st_lbl = "en attente de validation" if d.get("status") == "pending_validation" else "validée"
+        return f"Ordonnance n°{d.get('prescription_id', '')} — {d.get('items_count', 1)} médicament(s) — {st_lbl}"
+    if action == "prescription_validate":
+        return f"Ordonnance n°{d.get('prescription_id', '')} — {d.get('decision', '')}"
+    if action == "lot_location_update":
+        return f"Lot #{d.get('lot_id', '')} déplacé vers {d.get('storage_location', '')}"
+    if action == "po_create":
+        return f"Bon de commande {d.get('po_no', '')} ({d.get('supplier', '')}) — {d.get('total', 0)} FCFA"
+    if action == "destruction_pv_create":
+        return f"PV {d.get('pv_number', '')} — Valeur achat : {d.get('value', 0)} FCFA"
+    if action == "supplier_return_create":
+        return f"Retour fournisseur #{d.get('return_id', '')} — {d.get('total', 0)} FCFA"
+    if action == "approval_submit":
+        return f"Demande #{d.get('request_id', '')} ({d.get('type', '')})"
+    if action == "cash_register_open":
+        return f"Ouverture session #{d.get('session_id', '')} — Fond : {d.get('opening_balance', 0)} FCFA"
+    if action == "insurance_paid":
+        return f"Créance vente #{d.get('sale_id', '')} marquée encaissée"
     return ", ".join(f"{k}: {v}" for k, v in d.items()) if isinstance(d, dict) else str(d)
 
 def get_audit_logs_and_anomalies(c, u, date_filter="", user_filter="", action_filter=""):

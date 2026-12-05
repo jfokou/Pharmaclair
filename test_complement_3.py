@@ -213,6 +213,77 @@ class TestComplement3(unittest.TestCase):
             except Exception:
                 pass
 
+    def test_07_tiers_payant_server_enforces_insurer_rate_and_partial_rx(self):
+        o_hdrs = self._login("titulaire", "admin123")
+        c_hdrs = self._login("caissier1", "caisse123")
+
+        # 1. Server recalculates 85% insurer rate even if client sends wrong insurer_part
+        st_ins, ins_res, _ = self._req("POST", "/api/insurers/create", {
+            "name": "Assurance Entreprise Démo", "default_coverage_pct": 85
+        }, headers=o_hdrs)
+        self.assertEqual(st_ins, 200)
+        ins_id = ins_res["insurer_id"]
+
+        _, drugs, _ = self._req("GET", "/drugs", headers=c_hdrs)
+        free_d = next(d for d in drugs if d["sellable"] >= 2 and d["prescription_regime"] == "free")
+        tot = free_d["price"]
+        expected_ins = int(round(tot * 85 / 100.0))
+        expected_pat = tot - expected_ins
+
+        st_s, s_res, _ = self._req("POST", "/sale", {
+            "idem": "TP-85-ENFORCE",
+            "items": [[free_d["id"], 1]],
+            "method": "cash",
+            "paid": expected_pat,
+            "insurer_id": ins_id,
+            "insurer_part": 100,  # bogus client rate
+            "patient_part": tot - 100
+        }, headers=c_hdrs)
+        self.assertEqual(st_s, 200, s_res)
+        _, rec, _ = self._req("GET", f"/receipt/{s_res['sale_id']}", headers=c_hdrs)
+        self.assertEqual(rec["insurer_part"], expected_ins)
+        self.assertEqual(rec["patient_part"], expected_pat)
+        # Ticket expiry formatted DD/MM/YYYY
+        self.assertRegex(rec["lines"][0]["label"], r"Exp \d{2}/\d{2}/\d{4}")
+
+        # 2. Partial prescription delivery & rejection of non-prescribed item
+        _, custs, _ = self._req("GET", "/api/customers", headers=c_hdrs)
+        amox = next(d for d in drugs if d["prescription_regime"] == "prescription" and d["sellable"] > 0)
+        coar = next(d for d in drugs if "Coartem" in d["name"] and d["sellable"] > 0)
+        st_rx, rx_res, _ = self._req("POST", "/api/prescriptions/intake", {
+            "customer_id": custs[0]["id"],
+            "doctor": "Dr Partial",
+            "expiry_date": "2027-12-31",
+            "items": [
+                {"drug_id": free_d["id"], "posology": "1/j", "qty": 1},
+                {"drug_id": coar["id"], "posology": "2/j", "qty": 1},
+            ]
+        }, headers=c_hdrs)
+        self.assertEqual(st_rx, 200)
+        rx_id = rx_res["prescription_id"]
+
+        # Attempt to sell Amoxicilline (NOT in rx_id) under rx_id -> 409
+        st_bad, bad_res, _ = self._req("POST", "/sale", {
+            "idem": "RX-WRONG-DRUG", "items": [[amox["id"], 1]], "method": "cash", "paid": amox["price"],
+            "prescription_id": rx_id
+        }, headers=c_hdrs)
+        self.assertEqual(st_bad, 409, bad_res)
+
+        # Deliver only 1 of 2 items -> status becomes 'partial' (not 'completed')
+        st_p1, _, _ = self._req("POST", "/sale", {
+            "idem": "RX-PART-1", "items": [[free_d["id"], 1]], "method": "cash", "paid": free_d["price"],
+            "prescription_id": rx_id
+        }, headers=c_hdrs)
+        self.assertEqual(st_p1, 200)
+        _, rxs_after_1, _ = self._req("GET", "/prescriptions", headers=o_hdrs)
+        rx_obj_1 = next(r for r in rxs_after_1 if r["id"] == rx_id)
+        self.assertEqual(rx_obj_1["status"], "partial")
+
+        # Audit labels in French (no raw 'insurer_create')
+        _, aud, _ = self._req("GET", "/api/audit", headers=o_hdrs)
+        ins_aud = next(l for l in aud["logs"] if l["action"] == "insurer_create")
+        self.assertEqual(ins_aud["action_label"], "Création d'un organisme payeur")
+
 
 if __name__ == "__main__":
     unittest.main()

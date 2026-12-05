@@ -177,8 +177,27 @@ def seed_enterprise_data(c):
                       (ph_a_id, b_a1, caissier1_row["id"], now()))
 
         # Données réalistes supplémentaires uniquement en DEMO_MODE (~80 produits camerounais, 20 clients, 3 mois ventes, assurances)
-        import os, json as _json
+        import os
         if os.environ.get("DEMO_MODE", "false").lower() in ("1", "true", "yes"):
+            seed_demo_catalog(c)
+
+
+def seed_demo_catalog(c):
+    """Peuple le catalogue réaliste (~80 produits, 20 clients, 3 mois de ventes) uniquement pour la pharmacie de démonstration A."""
+    import json as _json
+    from pharmacy_ops import parse_expiry
+    with DB_LOCK:
+        ph_a = c.execute("SELECT id FROM pharmacies WHERE id=1 AND tax_id='M051812345678X'").fetchone()
+        if not ph_a:
+            return {"seeded": False, "reason": "Pharmacie de démonstration introuvable"}
+        ph_a_id = ph_a["id"]
+        b_row = c.execute("SELECT id FROM branches WHERE pharmacy_id=? ORDER BY id LIMIT 1", (ph_a_id,)).fetchone()
+        b_a1 = b_row["id"] if b_row else None
+        caissier1_row = c.execute("SELECT id FROM users WHERE username='caissier1'").fetchone()
+        magasinier_row = c.execute("SELECT id FROM users WHERE username='magasinier'").fetchone()
+        owner_row = c.execute("SELECT id FROM users WHERE username='titulaire'").fetchone()
+
+        if True:
             if not c.execute("SELECT id FROM insurers WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
                 c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Mutuelle Santé Démo', 80, '+237 233 42 11 00')", (ph_a_id,))
                 c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Assurance Entreprise Démo', 85, '+237 233 43 22 00')", (ph_a_id,))

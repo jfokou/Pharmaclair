@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v6';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v7';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -447,7 +447,7 @@ HTML_PAGE = """<!DOCTYPE html>
       superadmin: 'Super Admin', sales_rep: 'Commercial', support: 'Support'
     };
     const TR_STATUS = {
-      accepted: 'Validée', partial: 'Partielle', draft: 'Brouillon', pending: 'À faire',
+      accepted: 'Validée', partial: 'Partiellement délivrée', draft: 'Brouillon', pending: 'À faire',
       completed: 'Terminée', approved: 'Approuvée', rejected: 'Rejetée', returned: 'Renvoyée',
       high: 'Haute', normal: 'Normale', low: 'Basse', active: 'Actif', overdue: 'En retard',
       trial: 'Essai', ok: 'OK', blocked: 'Bloqué', damaged: 'Endommagé', expired: 'Périmé',
@@ -476,6 +476,7 @@ HTML_PAGE = """<!DOCTYPE html>
     });
 
     async function initSession() {
+      try { localStorage.removeItem('token'); } catch (e) {}
       try {
         CURRENT_USER = await api('/me');
         const dispName = CURRENT_USER.full_name || CURRENT_USER.username;
@@ -1767,16 +1768,25 @@ HTML_PAGE = """<!DOCTYPE html>
       renderCart();
     }
 
+    function resetRxContext() {
+      LOADED_RX_ID = null;
+      LOADED_CUST_ID = null;
+      PENDING_PRESC_INFO = null;
+      const sel = document.getElementById('pos-rx-pick');
+      if (sel) sel.value = '';
+    }
     function updateCartQty(idx, val) {
       const q = parseInt(val);
       if (isNaN(q) || q <= 0) { CART.splice(idx, 1); }
       else if (q > CART[idx].max) { showToast(`Stock vendable insuffisant (max: ${CART[idx].max}).`, 'error'); CART[idx].qty = CART[idx].max; }
       else { CART[idx].qty = q; }
+      if (CART.length === 0) resetRxContext();
       renderCart();
     }
 
     function clearCart() {
       CART = [];
+      resetRxContext();
       renderCart();
     }
 
@@ -1862,6 +1872,13 @@ HTML_PAGE = """<!DOCTYPE html>
       const momoBox = document.getElementById('pos-momo-box');
       const tpBox = document.getElementById('pos-tp-box');
       if (tpBox) tpBox.style.display = (m === 'tiers_payant') ? 'block' : 'none';
+      if (m === 'tiers_payant') {
+        const insSel = document.getElementById('pos-ins-sel');
+        const pct = insSel?.options[insSel.selectedIndex]?.dataset?.pct;
+        if (pct && document.getElementById('pos-ins-pct')) {
+          document.getElementById('pos-ins-pct').value = pct;
+        }
+      }
       const effMethod = m === 'tiers_payant' ? (document.getElementById('pos-tp-pat-method')?.value || 'cash') : m;
       if (cashBox) cashBox.style.display = (effMethod === 'cash') ? 'block' : 'none';
       if (momoBox) momoBox.style.display = (effMethod === 'orange_money' || effMethod === 'mtn_momo') ? 'block' : 'none';
@@ -1984,11 +2001,11 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
         <div>Ticket: <b>${r.receipt_no}</b><br>${r.full_timestamp}<br>Caissier: ${r.cashier}</div>
         <div style="border-top:1px dashed #333; border-bottom:1px dashed #333; margin:0.5rem 0; padding:0.5rem 0;">
-          ${r.lines.map(l => `<div style="display:flex; justify-content:space-between;"><span>${l.qty}x ${l.label}</span><b>${(l.price*l.qty).toLocaleString()}</b></div>`).join('')}
+          ${r.lines.map(l => `<div style="display:flex; justify-content:space-between; gap:0.5rem;"><span>${l.qty}x ${l.label}</span><b>${fmtFCFA(l.price*l.qty)}</b></div>`).join('')}
         </div>
-        <div style="font-weight:800; font-size:1.1rem;">TOTAL: ${r.total.toLocaleString()} ${r.pharmacy.currency}</div>
-        ${r.insurer_part > 0 ? `<div>Part assureur : <b>${r.insurer_part.toLocaleString()} ${r.pharmacy.currency}</b> | Part patient : <b>${(r.patient_part||0).toLocaleString()} ${r.pharmacy.currency}</b></div>` : ''}
-        <div>Payé: ${r.paid.toLocaleString()} | Rendu: ${r.change.toLocaleString()}</div>
+        <div style="font-weight:800; font-size:1.1rem;">TOTAL: ${fmtFCFA(r.total)}</div>
+        ${r.insurer_part > 0 ? `<div>Part assureur : <b>${fmtFCFA(r.insurer_part)}</b> | Part patient : <b>${fmtFCFA(r.patient_part||0)}</b></div>` : ''}
+        <div>Payé : ${fmtFCFA(r.paid)} | Rendu : ${fmtFCFA(r.change)}</div>
       `;
       document.getElementById('receipt-modal').style.display = 'flex';
     }
@@ -2771,6 +2788,18 @@ def make_handler(c):
                     return self._send(200, platform_saas.list_crm_prospects(c, u))
                 if method == "GET" and path == "/api/platform/support":
                     return self._send(200, platform_saas.list_support_tickets(c, u))
+                if method == "POST" and path == "/api/platform/seed_demo":
+                    security.need_platform(c, u, "platform_admin")
+                    seed_enterprise.seed_demo_catalog(c)
+                    ph_a = c.execute("SELECT id FROM pharmacies WHERE id=1").fetchone()
+                    ph_id = ph_a["id"] if ph_a else 1
+                    return self._send(200, {
+                        "status": "ok",
+                        "drugs": c.execute("SELECT COUNT(*) FROM drugs WHERE pharmacy_id=?", (ph_id,)).fetchone()[0],
+                        "customers": c.execute("SELECT COUNT(*) FROM customers WHERE pharmacy_id=?", (ph_id,)).fetchone()[0],
+                        "sales": c.execute("SELECT COUNT(*) FROM sales WHERE pharmacy_id=?", (ph_id,)).fetchone()[0],
+                        "insurers": c.execute("SELECT COUNT(*) FROM insurers WHERE pharmacy_id=?", (ph_id,)).fetchone()[0]
+                    })
 
                 # --- ROUTES OPÉRATIONS OFFICINES ISOLÉES ---
                 if method == "GET" and path == "/api/employee/workspace":
