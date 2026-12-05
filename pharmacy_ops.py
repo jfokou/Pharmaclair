@@ -802,6 +802,15 @@ def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
 
         expenses_by_cat, expenses, expense_rule_label = _compute_period_expenses(c, ph, s_date, e_date, period)
         net_profit = gross_profit - expenses
+        days_in_m = calendar.monthrange(today.year, today.month)[1]
+        elapsed_d = max(1, today.day)
+        if period == "month" and elapsed_d < days_in_m:
+            proj_rev = int(round(revenue * days_in_m / elapsed_d))
+            proj_gp = int(round(gross_profit * days_in_m / elapsed_d))
+            proj_net = proj_gp - expenses
+        else:
+            proj_rev = revenue
+            proj_net = net_profit
 
         inv_val = c.execute("SELECT COALESCE(SUM(qty * purchase_cost), 0) FROM lots WHERE pharmacy_id=? AND qty>0 AND status='ok'", (ph,)).fetchone()[0]
         p_cfg = c.execute("SELECT vat_rate FROM pharmacies WHERE id=?", (ph,)).fetchone()
@@ -825,6 +834,8 @@ def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
             "expenses_by_category": expenses_by_cat,
             "expense_rule_label": expense_rule_label,
             "net_profit": net_profit,
+            "projected_month_revenue": proj_rev,
+            "projected_month_net_profit": proj_net,
             "inventory_valuation": inv_val
         }
 
@@ -1218,6 +1229,7 @@ DEFAULT_SYSCOHADA = {
     "mtn_momo": "585200",
     "Loyer": "622200",
     "Salaires": "661100",
+    "Charges sociales / CNPS": "664000",
     "Électricité / ENEO": "605200",
     "Carburant groupe": "605300",
     "Gardiennage": "637000",
@@ -2350,6 +2362,8 @@ def get_accountant_dashboard(c, u):
         "taxable_revenue": pnl_m["taxable_revenue"],
         "month_expenses": pnl_m["operating_expenses"],
         "month_net_profit": pnl_m["net_profit"],
+        "projected_month_revenue": pnl_m["projected_month_revenue"],
+        "projected_month_net_profit": pnl_m["projected_month_net_profit"],
         "receivables_total": recv_total,
         "receivables_count": len(unpaid_recv),
         "cash_discrepancies_abs": diff_month["abs_diff"] if diff_month else 0,
@@ -2406,7 +2420,8 @@ def export_syscohada_csv(c, u, start_date=None, end_date=None):
 
         exps = c.execute("SELECT category, description, amount, payment_method, frequency, start_date, end_date, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
         exp_aliases = {
-            "loyer": "Loyer", "salaires": "Salaires", "eneo": "Électricité / ENEO",
+            "loyer": "Loyer", "salaires": "Salaires", "cnps": "Charges sociales / CNPS",
+            "charges sociales / cnps": "Charges sociales / CNPS", "eneo": "Électricité / ENEO",
             "carburant": "Carburant groupe", "gardiennage": "Gardiennage", "internet": "Internet",
             "logiciel": "Abonnement logiciel", "impots": "Impôts & taxes", "autres": "Autres"
         }

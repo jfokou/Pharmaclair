@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v10';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v11';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -759,7 +759,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="kpi-grid">
           <div class="kpi-card" style="cursor:pointer;" onclick="loadSalesView()"><div class="kpi-label">CA du mois</div><div class="kpi-val">${fmtFCFA(d.month_revenue)}</div><div class="kpi-sub">vs même période le mois dernier (${fmtFCFA(d.prev_month_revenue)}) : ${diffPct >= 0 ? '+' : ''}${diffPct} %</div></div>
           <div class="kpi-card sec" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Marge brute</div><div class="kpi-val">${d.gross_margin_pct} %</div><div class="kpi-sub">TVA collectée : ${fmtFCFA(d.vat_collected)}</div></div>
-          <div class="kpi-card acc" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Charges du mois</div><div class="kpi-val">${fmtFCFA(d.month_expenses)}</div><div class="kpi-sub">Résultat net : ${fmtFCFA(d.month_net_profit)} · ${d.expense_rule_label || 'Charges du mois imputées en totalité'}</div></div>
+          <div class="kpi-card acc" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Charges du mois</div><div class="kpi-val">${fmtFCFA(d.month_expenses)}</div><div class="kpi-sub">Résultat net : ${fmtFCFA(d.month_net_profit)} · Résultat estimé fin de mois : <b>${fmtFCFA(d.projected_month_net_profit)}</b> · ${d.expense_rule_label || 'Charges du mois imputées en totalité'}</div></div>
           <div class="kpi-card dng" style="cursor:pointer;" onclick="loadInsurancesView()"><div class="kpi-label">Créances assurances</div><div class="kpi-val">${fmtFCFA(d.receivables_total)}</div><div class="kpi-sub">${d.receivables_count} dossier(s) en attente</div></div>
           <div class="kpi-card" style="cursor:pointer;" onclick="loadCashClosingsHistoryView()"><div class="kpi-label">Écarts de caisse (mois)</div><div class="kpi-val">${fmtFCFA(d.cash_discrepancies_abs)}</div><div class="kpi-sub">${d.cash_discrepancies_count} clôture(s) avec écart</div></div>
           <div class="kpi-card sec"><div class="kpi-label">Valeur du stock (achat)</div><div class="kpi-val">${fmtFCFA(d.inventory_valuation)}</div><div class="kpi-sub">CA taxable : ${fmtFCFA(d.taxable_revenue)}</div></div>
@@ -2714,7 +2714,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-val">${fmtFCFA(f.total_revenue)}</div><div class="kpi-sub">Exonéré : ${fmtFCFA(f.exempt_revenue)} • Taxable : ${fmtFCFA(f.taxable_revenue)}</div></div>
             <div class="kpi-card sec"><div class="kpi-label">Coût d'achat produits vendus</div><div class="kpi-val">${fmtFCFA(f.cogs)}</div><div class="kpi-sub">TVA collectée (${f.vat_rate}%) : ${fmtFCFA(f.vat_collected)}</div></div>
             <div class="kpi-card"><div class="kpi-label">Marge brute (${f.gross_margin_pct} %)</div><div class="kpi-val">${fmtFCFA(f.gross_profit)}</div><div class="kpi-sub">Charges déduites : ${fmtFCFA(f.operating_expenses)} · <i>${f.expense_rule_label || ''}</i></div></div>
-            <div class="kpi-card dng"><div class="kpi-label">Résultat net</div><div class="kpi-val">${fmtFCFA(f.net_profit)}</div><div class="kpi-sub">Valeur stock achat : ${fmtFCFA(f.inventory_valuation)}</div></div>
+            <div class="kpi-card dng"><div class="kpi-label">Résultat net</div><div class="kpi-val">${fmtFCFA(f.net_profit)}</div><div class="kpi-sub">${period==='month' && f.projected_month_net_profit !== undefined ? `Résultat estimé fin de mois : <b>${fmtFCFA(f.projected_month_net_profit)}</b> · ` : ''}Valeur stock achat : ${fmtFCFA(f.inventory_valuation)}</div></div>
           </div>
         </div>
         <div class="card">
@@ -2726,6 +2726,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <div><label style="font-size:0.75rem;">Catégorie</label><select id="exp-cat">
               <option value="Loyer">Loyer</option>
               <option value="Salaires">Salaires</option>
+              <option value="Charges sociales / CNPS">Charges sociales / CNPS</option>
               <option value="Électricité / ENEO">Électricité / ENEO</option>
               <option value="Carburant groupe">Carburant groupe</option>
               <option value="Gardiennage">Gardiennage</option>

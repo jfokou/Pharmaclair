@@ -363,11 +363,13 @@ def seed_demo_catalog(c):
             ).fetchone()[0]
             rec_cnt = c.execute("SELECT COUNT(*) FROM goods_receipts WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0]
             closed_cnt = c.execute("SELECT COUNT(*) FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,)).fetchone()[0]
-            if cur_month_sales < 100 or rec_cnt < 15 or closed_cnt < 10:
+            exp_cnt = c.execute("SELECT COUNT(*) FROM expenses WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0]
+            if cur_month_sales < 100 or rec_cnt < 15 or closed_cnt < 10 or exp_cnt < 10:
                 c.execute("DELETE FROM sale_lines WHERE pharmacy_id=? AND sale_id IN (SELECT id FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%')", (ph_a_id, ph_a_id))
                 c.execute("DELETE FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%'", (ph_a_id,))
                 c.execute("DELETE FROM goods_receipts WHERE pharmacy_id=? AND (bl_number LIKE 'BL-LAB-%' OR bl_number LIKE 'BL-UBI-%' OR bl_number LIKE 'BL-CEN-%')", (ph_a_id,))
                 c.execute("DELETE FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,))
+                c.execute("DELETE FROM lots WHERE pharmacy_id=? AND lot_no LIKE 'LT-REC-%'", (ph_a_id,))
 
                 # Réinitialiser les lots du catalogue démo (LT-CM-*) à leur stock initial propre avant simulation
                 for lr in c.execute("SELECT id, lot_no FROM lots WHERE pharmacy_id=? AND lot_no LIKE 'LT-CM-%'", (ph_a_id,)).fetchall():
@@ -438,20 +440,31 @@ def seed_demo_catalog(c):
                 try:
                     for days_ago in range(60, -1, -1):
                         s_day = today_d - dt.timedelta(days=days_ago)
-                        # Réapprovisionnement planifié 2-3x/semaine avant les ventes du jour
+                        # Réapprovisionnement planifié 2-3x/semaine avant les ventes du jour (nouveaux lots à coût variable ±3-5%)
                         if days_ago in reception_days:
                             rec_seq += 1
                             sup_n = suppliers[rec_seq % len(suppliers)]
                             rec_total = 0
                             rec_items = []
-                            for did, target_lot in healthy_lot_by_drug.items():
+                            month_base = 1.075 if s_day.month == 10 else (1.045 if s_day.month == 11 else 1.01)
+                            exp_m_rec = f"2028-{((rec_seq % 9) + 3):02d}"
+                            exp_d_rec = parse_expiry(exp_m_rec).isoformat()
+                            for did, target_lot in list(healthy_lot_by_drug.items()):
                                 cur_q = _avail_qty(did)
                                 if cur_q < 95:
                                     add_q = 85 if cur_q < 40 else 60
-                                    target_lot["qty"] += add_q
-                                    uc = target_lot["cost"] or 1000
-                                    rec_total += add_q * uc
-                                    rec_items.append({"drug_id": did, "lot_id": target_lot["id"], "qty": add_q, "unit_cost": uc})
+                                    base_uc = target_lot["cost"] or 1000
+                                    jitter = (((did * 3 + rec_seq) % 7) - 3) * 0.012
+                                    rec_uc = max(100, int(round(base_uc * (month_base + jitter))))
+                                    new_lid = c.execute(
+                                        "INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
+                                        (ph_a_id, b_a1, did, f"LT-REC-{rec_seq:02d}-{did}", exp_m_rec, exp_d_rec, add_q, rec_uc)
+                                    ).lastrowid
+                                    drug_lots.setdefault(did, []).append({
+                                        "id": new_lid, "drug_id": did, "qty": add_q, "cost": rec_uc, "expiry_date": exp_d_rec
+                                    })
+                                    rec_total += add_q * rec_uc
+                                    rec_items.append({"drug_id": did, "lot_id": new_lid, "qty": add_q, "unit_cost": rec_uc})
                             if rec_total > 0:
                                 r_ts = f"{s_day.isoformat()}T09:15:00+01:00"
                                 bl_pfx = "LAB" if "Laborex" in sup_n else ("UBI" if "UbiPharm" in sup_n else "CEN")
@@ -586,17 +599,23 @@ def seed_demo_catalog(c):
                     c.execute("ROLLBACK")
                     raise
 
-            # Charges mensuelles datées à partir du 01/10/2026 avec libellés exacts
+            # Charges mensuelles réalistes (~6 750 000 FCFA/mois) datées à partir du 01/10/2026
             c.execute("UPDATE expenses SET category='Électricité / ENEO' WHERE pharmacy_id=? AND category='ENEO / Électricité'", (ph_a_id,))
             c.execute("UPDATE expenses SET category='Carburant groupe' WHERE pharmacy_id=? AND category='Groupe électrogène'", (ph_a_id,))
-            c.execute("UPDATE expenses SET start_date='2026-10-01', ts='2026-10-01T08:00:00+01:00' WHERE pharmacy_id=? AND frequency='mensuelle'", (ph_a_id,))
-            if c.execute("SELECT COUNT(*) FROM expenses WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 4:
+            if c.execute("SELECT COUNT(*) FROM expenses WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 10:
+                c.execute("DELETE FROM expenses WHERE pharmacy_id=? AND frequency='mensuelle'", (ph_a_id,))
                 uid_exp = owner_row["id"] if owner_row else 1
                 demo_exps = [
-                    (450000, "Loyer", "Loyer mensuel officine Akwa", "mensuelle"),
-                    (850000, "Salaires", "Salaires équipe officinale", "mensuelle"),
-                    (85000, "Électricité / ENEO", "Facture électricité ENEO", "mensuelle"),
-                    (45000, "Carburant groupe", "Carburant et entretien groupe", "mensuelle"),
+                    (4100000, "Salaires", "Salaires (2 pharmaciens, 4 caissiers, 1 magasinier, 1 entretien)", "mensuelle"),
+                    (700000, "Charges sociales / CNPS", "Cotisations sociales CNPS", "mensuelle"),
+                    (700000, "Loyer", "Loyer mensuel officine Akwa", "mensuelle"),
+                    (220000, "Électricité / ENEO", "Facture électricité ENEO", "mensuelle"),
+                    (150000, "Carburant groupe", "Carburant et entretien groupe électrogène", "mensuelle"),
+                    (180000, "Gardiennage", "Prestataire sécurité & gardiennage", "mensuelle"),
+                    (55000, "Internet", "Internet fibre & téléphonie officine", "mensuelle"),
+                    (45000, "Abonnement logiciel", "Abonnement PharmaClair Pro", "mensuelle"),
+                    (150000, "Autres", "Entretien, nettoyage et petites fournitures", "mensuelle"),
+                    (450000, "Impôts & taxes", "Patente et taxes municipales mensualisées", "mensuelle"),
                 ]
                 for amt, cat, desc, freq in demo_exps:
                     c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, start_date, end_date, ts) VALUES(?,?,?,?,?,?,?,?,?,?)",

@@ -58,18 +58,18 @@ class TestComplement6(unittest.TestCase):
     def test_01_monthly_expenses_recurrence_prorata_and_syscohada(self):
         hdrs = self._login("comptable_a", "compta123")
 
-        # Novembre : 1 430 000 FCFA (mois entier)
+        # Novembre : 6 750 000 FCFA (mois entier)
         st, _, raw = self._req("GET", "/api/finance/pnl?period=prev_month", headers=hdrs)
         self.assertEqual(st, 200)
         pnl_nov = json.loads(raw)
-        self.assertEqual(pnl_nov["operating_expenses"], 1430000)
+        self.assertEqual(pnl_nov["operating_expenses"], 6750000)
         self.assertEqual(pnl_nov["expense_rule_label"], "Charges du mois imputées en totalité")
 
         # Tout l'historique (octobre, novembre, décembre = 3 mois entiers)
         st, _, raw = self._req("GET", "/api/finance/pnl?period=all", headers=hdrs)
         self.assertEqual(st, 200)
         pnl_all = json.loads(raw)
-        self.assertEqual(pnl_all["operating_expenses"], 3 * 1430000)
+        self.assertEqual(pnl_all["operating_expenses"], 3 * 6750000)
 
         # Ajouter une charge ponctuelle en novembre + une charge Gardiennage
         st, _, raw = self._req("POST", "/api/expenses/create", {
@@ -84,16 +84,16 @@ class TestComplement6(unittest.TestCase):
 
         # Novembre inclut la ponctuelle une seule fois
         _, _, raw = self._req("GET", "/api/finance/pnl?period=prev_month", headers=hdrs)
-        self.assertEqual(json.loads(raw)["operating_expenses"], 1430000 + 50000)
+        self.assertEqual(json.loads(raw)["operating_expenses"], 6750000 + 50000)
 
         # Décembre (ce mois) n'inclut pas la ponctuelle de novembre
         _, _, raw = self._req("GET", "/api/finance/pnl?period=month", headers=hdrs)
-        self.assertEqual(json.loads(raw)["operating_expenses"], 1430000)
+        self.assertEqual(json.loads(raw)["operating_expenses"], 6750000)
 
-        # Période personnalisée 01/11 -> 15/11 (15/30 jours) => prorata 715 000 + ponctuelle 50 000
+        # Période personnalisée 01/11 -> 15/11 (15/30 jours) => prorata 3 375 000 + ponctuelle 50 000
         _, _, raw = self._req("GET", "/api/finance/pnl?period=custom&start=2026-11-01&end=2026-11-15", headers=hdrs)
         pnl_cust = json.loads(raw)
-        self.assertEqual(pnl_cust["operating_expenses"], 715000 + 50000)
+        self.assertEqual(pnl_cust["operating_expenses"], 3375000 + 50000)
         self.assertEqual(pnl_cust["expense_rule_label"], "Charges mensuelles calculées au prorata des jours")
 
         # Export SYSCOHADA : équilibré, une écriture/mois pour les mensuelles, et Gardiennage=637000
