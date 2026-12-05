@@ -627,7 +627,10 @@ def run_migrations(c):
             "opening_auth": "TEXT DEFAULT ''",
             "whatsapp": "TEXT DEFAULT ''",
             "opening_hours": "TEXT DEFAULT '07h30 - 21h00'",
-            "logo_url": "TEXT DEFAULT ''"
+            "logo_url": "TEXT DEFAULT ''",
+            "cash_discrepancy_threshold": "INT DEFAULT 1000",
+            "block_unclosed_register": "INT DEFAULT 1",
+            "cashier_inactivity_mins": "INT DEFAULT 30"
         }
         for k, v in ph_cols.items():
             _add_col_if_missing(c, "pharmacies", k, v)
@@ -645,6 +648,14 @@ def run_migrations(c):
         _add_col_if_missing(c, "sessions", "expires_at", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "sessions", "ip", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "sessions", "created_at", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "sessions", "csrf_token", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "sessions", "last_activity", "TEXT DEFAULT ''")
+
+        _add_col_if_missing(c, "cash_sessions", "billetage_json", "TEXT DEFAULT '{}'")
+        _add_col_if_missing(c, "cash_sessions", "declared_om", "INT DEFAULT 0")
+        _add_col_if_missing(c, "cash_sessions", "declared_momo", "INT DEFAULT 0")
+        _add_col_if_missing(c, "cash_sessions", "declared_card", "INT DEFAULT 0")
+        _add_col_if_missing(c, "cash_sessions", "declared_insurance", "INT DEFAULT 0")
 
         _add_col_if_missing(c, "drugs", "generic_name", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "drugs", "dosage", "TEXT DEFAULT ''")

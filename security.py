@@ -38,17 +38,17 @@ PHARMACY_PERMS = {
     "owner": {"pharmacy_all"},
     "pharmacist": {
         "sell", "stock_view", "receive", "count", "customers", "prescriptions",
-        "prescription_intake", "clinical_validate", "notifs", "own_sales",
-        "return_approve", "tasks", "requests", "block"
+        "prescription_view_all", "prescription_create", "prescription_intake", "clinical_validate",
+        "notifs", "own_sales", "return_approve", "tasks", "requests", "block"
     },
     "branch_manager": {
         "sell", "stock_view", "receive", "count", "cash_count", "customers",
-        "prescriptions", "prescription_intake", "own_sales", "branch_reports",
-        "users_view", "expenses", "tasks", "requests", "approve_requests", "notifs", "block"
+        "prescriptions", "prescription_view_all", "prescription_create", "prescription_intake",
+        "own_sales", "branch_reports", "users_view", "expenses", "tasks", "requests", "approve_requests", "notifs", "block"
     },
     "cashier": {
         "sell", "stock_view", "own_sales", "return_request", "cash_count",
-        "customers", "prescription_intake", "count", "tasks", "requests", "notifs"
+        "customers", "prescription_create", "prescription_intake", "count", "tasks", "requests", "notifs"
     },
     "stock": {
         "stock_view", "receive", "count", "suppliers_view", "purchase_orders",
@@ -143,43 +143,67 @@ def audit_platform(c, u, action, target_pharmacy_id=None, data=None):
             VALUES(?,?,?,?,?)
         """, (uid, action, target_pharmacy_id, json.dumps(data or {}), now()))
 
-def login(c, username, pw, client_ip="127.0.0.1"):
+def login_session(c, username, pw, client_ip="127.0.0.1"):
     with DB_LOCK:
         r = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-        if not r or not r["active"] or r["fails"] >= 5:
-            if r:
-                c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
-                          (r["pharmacy_id"], r["id"], "login_failed", client_ip, now()))
-            raise Denied("Identifiants incorrects ou compte temporairement verrouillé (5 échecs).")
+        if not r or not r["active"]:
+            raise Denied("Identifiant ou mot de passe incorrect.")
+        if r["fails"] >= 5:
+            c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
+                      (r["pharmacy_id"], r["id"], "login_failed", client_ip, now()))
+            raise Denied("Compte verrouillé pendant 15 minutes après 5 tentatives.")
         if not secrets.compare_digest(r["pw"], hpw(pw, r["salt"])):
             c.execute("UPDATE users SET fails=fails+1 WHERE id=?", (r["id"],))
             c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
                       (r["pharmacy_id"], r["id"], "login_failed", client_ip, now()))
-            raise Denied("Identifiants incorrects.")
+            raise Denied("Identifiant ou mot de passe incorrect.")
         c.execute("UPDATE users SET fails=0 WHERE id=?", (r["id"],))
         t = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(24)
         exp = (dt.datetime.now(TZ) + dt.timedelta(hours=12)).isoformat(timespec="seconds")
-        c.execute("INSERT INTO sessions(token, user_id, pharmacy_id, branch_id, expires_at, ip, created_at) VALUES(?,?,?,?,?,?,?)",
-                  (t, r["id"], r["pharmacy_id"], r["branch_id"], exp, client_ip, now()))
+        c.execute("INSERT INTO sessions(token, user_id, pharmacy_id, branch_id, expires_at, ip, created_at, csrf_token, last_activity) VALUES(?,?,?,?,?,?,?,?,?)",
+                  (t, r["id"], r["pharmacy_id"], r["branch_id"], exp, client_ip, now(), csrf, now()))
         c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
                   (r["pharmacy_id"], r["id"], "login", client_ip, now()))
-        return t
+        return t, csrf
+
+def login(c, username, pw, client_ip="127.0.0.1"):
+    t, _ = login_session(c, username, pw, client_ip)
+    return t
 
 def auth(c, token):
     if not token:
         raise Denied("Session manquante")
     with DB_LOCK:
         r = c.execute("""
-            SELECT u.*, s.expires_at
+            SELECT u.*, s.expires_at, s.csrf_token, s.last_activity
             FROM sessions s
             JOIN users u ON u.id=s.user_id
             WHERE s.token=? AND u.active=1
         """, (token,)).fetchone()
         if not r:
             raise Denied("Session invalide ou révoquée")
-        if r["expires_at"] and r["expires_at"] < now():
+        current_ts = dt.datetime.now(TZ)
+        if r["expires_at"] and r["expires_at"] < current_ts.isoformat(timespec="seconds"):
             c.execute("DELETE FROM sessions WHERE token=?", (token,))
             raise Denied("Session expirée, veuillez vous reconnecter.")
+        # Expiration d'inactivité (30 min par défaut pour Caissier)
+        if r["last_activity"] and r["role"] == "cashier":
+            try:
+                last_dt = dt.datetime.fromisoformat(r["last_activity"])
+                mins = 30
+                if r["pharmacy_id"]:
+                    p_cfg = c.execute("SELECT cashier_inactivity_mins FROM pharmacies WHERE id=?", (r["pharmacy_id"],)).fetchone()
+                    if p_cfg and p_cfg["cashier_inactivity_mins"]:
+                        mins = int(p_cfg["cashier_inactivity_mins"])
+                if (current_ts - last_dt).total_seconds() > mins * 60:
+                    c.execute("DELETE FROM sessions WHERE token=?", (token,))
+                    raise Denied("Session expirée pour inactivité, veuillez vous reconnecter.")
+            except Denied:
+                raise
+            except Exception:
+                pass
+        c.execute("UPDATE sessions SET last_activity=? WHERE token=?", (current_ts.isoformat(timespec="seconds"), token))
         return dict(r)
 
 def logout_session(c, token):

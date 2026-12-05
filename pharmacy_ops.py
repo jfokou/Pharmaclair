@@ -131,7 +131,9 @@ def reset_user_fails(c, u, user_id):
 # --- SUCCURSALES & TRANSFERTS INTER-SUCCURSALES ---
 
 def list_branches(c, u):
-    need_pharmacy(c, u, "stock_view")
+    need_pharmacy(c, u, "reports")
+    if u.get("role") not in ("owner", "branch_manager", "accountant", "auditor"):
+        raise Denied("Accès aux succursales réservé à la direction.")
     with DB_LOCK:
         return [dict(r) for r in c.execute("SELECT * FROM branches WHERE pharmacy_id=? ORDER BY is_main DESC, id ASC", (u["pharmacy_id"],)).fetchall()]
 
@@ -309,8 +311,18 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                 c.execute("COMMIT")
                 return old["id"]
 
-            p_cfg = c.execute("SELECT vat_rate FROM pharmacies WHERE id=?", (ph,)).fetchone()
+            p_cfg = c.execute("SELECT vat_rate, block_unclosed_register FROM pharmacies WHERE id=?", (ph,)).fetchone()
             vat_rate = float(p_cfg["vat_rate"]) if p_cfg and p_cfg["vat_rate"] is not None else 19.25
+
+            # Point C : blocage si caisse ouverte d'un jour précédent non clôturée
+            if u.get("role") == "cashier" and (not p_cfg or p_cfg["block_unclosed_register"] != 0):
+                today_iso = dt.datetime.now(TZ).date().isoformat()
+                old_open = c.execute("""
+                    SELECT opened_at FROM cash_sessions
+                    WHERE pharmacy_id=? AND user_id=? AND status='open' AND substr(opened_at,1,10)<?
+                """, (ph, u["id"], today_iso)).fetchone()
+                if old_open:
+                    raise Conflict("Caisse de la veille non clôturée : veuillez effectuer votre clôture avant de réaliser de nouvelles ventes.")
 
             lines, total, total_cost, vat_total = [], 0, 0, 0
             needs_prescription = False
@@ -898,7 +910,12 @@ def get_pharmacy_settings(c, u):
         p = c.execute("SELECT * FROM pharmacies WHERE id=?", (u["pharmacy_id"],)).fetchone()
         res = dict(p) if p else {}
         if u["role"] != "owner":
-            res.pop("saspay_secret", None)
+            safe_keys = {
+                "id", "name", "address", "city", "phone", "footer", "currency",
+                "receipt_format", "allow_cashier_receive", "branches_enabled",
+                "cash_discrepancy_threshold", "block_unclosed_register"
+            }
+            return {k: res[k] for k in safe_keys if k in res}
         return res
 
 def update_pharmacy_settings(c, u, data):
@@ -909,13 +926,15 @@ def update_pharmacy_settings(c, u, data):
             "name", "address", "tax_id", "footer", "phone", "email", "city", "rccm",
             "currency", "receipt_format", "saspay_client_id", "saspay_secret", "saspay_mode",
             "allow_cashier_receive", "branches_enabled", "vat_rate", "expiry_crit_days",
-            "expiry_warn_days", "owner_name", "ordre_no", "opening_auth", "whatsapp", "opening_hours"
+            "expiry_warn_days", "owner_name", "ordre_no", "opening_auth", "whatsapp", "opening_hours",
+            "cash_discrepancy_threshold", "block_unclosed_register", "cashier_inactivity_mins"
         ]
         updates, vals = [], []
         for f in fields:
             if f in data:
                 updates.append(f"{f}=?")
-                if f in ("allow_cashier_receive", "branches_enabled", "expiry_crit_days", "expiry_warn_days"):
+                if f in ("allow_cashier_receive", "branches_enabled", "expiry_crit_days", "expiry_warn_days",
+                         "cash_discrepancy_threshold", "block_unclosed_register", "cashier_inactivity_mins"):
                     vals.append(int(data[f]))
                 elif f == "vat_rate":
                     vals.append(float(data[f]))
@@ -1089,20 +1108,42 @@ def _notify_pharmacy(c, ph, target_role, title, message, category="info", target
         VALUES(?,?,?,?,?,?,?)
     """, (ph, target_role, target_user_id, title, message, category, now()))
 
+FR_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
+FR_MONTHS = ["", "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+
+def format_fr_date_long(d):
+    return f"{FR_DAYS[d.weekday()]} {d.day} {FR_MONTHS[d.month]} {d.year}"
+
 def employee_workspace_summary(c, u):
     """Tableau de bord opérationnel dédié aux employés (sans exposer CA global ni marges)."""
     need_pharmacy(c, u, "stock_view")
     ph = u["pharmacy_id"]
     today = dt.datetime.now(TZ).date()
     today_iso = today.isoformat()
-    in_90_days = (today + dt.timedelta(days=90)).isoformat()
 
     with DB_LOCK:
         cash_sess = c.execute("""
-            SELECT id, opening_balance, status, opened_at
+            SELECT id, status, opened_at
             FROM cash_sessions WHERE pharmacy_id=? AND user_id=? AND status='open'
             ORDER BY id DESC LIMIT 1
         """, (ph, u["id"])).fetchone()
+
+        cash_info = None
+        if cash_sess:
+            _, _, open_fr = format_ts_details(cash_sess["opened_at"])
+            try:
+                open_d = dt.date.fromisoformat(cash_sess["opened_at"][:10])
+                days_open = (today - open_d).days
+            except Exception:
+                days_open = 0
+            cash_info = {
+                "id": cash_sess["id"],
+                "status": cash_sess["status"],
+                "opened_at": cash_sess["opened_at"],
+                "opened_at_fr": open_fr,
+                "days_open": days_open,
+                "is_overdue": days_open > 0
+            }
 
         p = c.execute("SELECT name, city, expiry_warn_days FROM pharmacies WHERE id=?", (ph,)).fetchone()
         warn_d = str(p["expiry_warn_days"] if p and p["expiry_warn_days"] else 90)
@@ -1132,11 +1173,10 @@ def employee_workspace_summary(c, u):
             ORDER BY id DESC LIMIT 15
         """, (ph, u["id"], u["role"])).fetchall()]
 
-        p = c.execute("SELECT name, city FROM pharmacies WHERE id=?", (ph,)).fetchone()
         return {
             "pharmacy_name": p["name"] if p else "Officine",
-            "date_display": today.strftime("%A %d %B %Y"),
-            "cash_session": dict(cash_sess) if cash_sess else None,
+            "date_display": format_fr_date_long(today),
+            "cash_session": cash_info,
             "expiring_count": expiring_count,
             "low_stock_count": low_stock_count,
             "pending_deliveries_count": pending_po,
@@ -1159,50 +1199,94 @@ def open_cash_register(c, u, opening_balance):
     return sid
 
 def get_my_cash_register(c, u):
+    """Mode À L'AVEUGLE tant que la session est ouverte pour le caissier (Points B & C)."""
     need_pharmacy(c, u, "cash_count")
     ph = u["pharmacy_id"]
+    today = dt.datetime.now(TZ).date()
     with DB_LOCK:
         sess = c.execute("SELECT * FROM cash_sessions WHERE pharmacy_id=? AND user_id=? ORDER BY id DESC LIMIT 1", (ph, u["id"])).fetchone()
         if not sess:
-            return {"session": None, "cash_sales": 0, "om_sales": 0, "card_sales": 0, "expected_cash": 0}
+            return {"session": None, "blind_mode": True}
         sess_d = dict(sess)
-        sales = c.execute("""
-            SELECT method, total FROM sales
-            WHERE pharmacy_id=? AND user_id=? AND ts>=?
-        """, (ph, u["id"], sess["opened_at"])).fetchall()
-        cash_sales = sum(s["total"] for s in sales if s["method"] == "cash")
-        om_sales = sum(s["total"] for s in sales if s["method"] in ("om", "mtn_momo", "orange_money"))
+        _, _, open_fr = format_ts_details(sess["opened_at"])
+        try:
+            days_open = (today - dt.date.fromisoformat(sess["opened_at"][:10])).days
+        except Exception:
+            days_open = 0
+        sess_d["opened_at_fr"] = open_fr
+        sess_d["days_open"] = days_open
+        sess_d["is_overdue"] = (sess["status"] == "open" and days_open > 0)
+
+        # Tant que la caisse est OUVERTE, un non-titulaire ne voit NI le fond initial NI les ventes attendues !
+        if sess["status"] == "open" and u.get("role") not in ("owner", "accountant", "auditor"):
+            return {
+                "blind_mode": True,
+                "session": {
+                    "id": sess_d["id"], "status": "open", "opened_at": sess_d["opened_at"],
+                    "opened_at_fr": open_fr, "days_open": days_open, "is_overdue": sess_d["is_overdue"]
+                }
+            }
+
+        sales = c.execute("SELECT method, total, insurer_part FROM sales WHERE pharmacy_id=? AND user_id=? AND ts>=?",
+                          (ph, u["id"], sess["opened_at"])).fetchall()
+        cash_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] == "cash")
+        om_sales = sum(s["total"] for s in sales if s["method"] in ("om", "orange_money"))
+        momo_sales = sum(s["total"] for s in sales if s["method"] == "mtn_momo")
         card_sales = sum(s["total"] for s in sales if s["method"] == "card")
         expected_cash = sess["opening_balance"] + cash_sales
         return {
+            "blind_mode": False,
             "session": sess_d,
             "cash_sales": cash_sales,
             "om_sales": om_sales,
+            "momo_sales": momo_sales,
             "card_sales": card_sales,
             "expected_cash": expected_cash
         }
 
-def close_cash_register(c, u, counted_cash, comments=""):
+def close_cash_register(c, u, counted_cash, comments="", billetage=None, declared_om=0, declared_momo=0, declared_card=0, declared_insurance=0):
     need_pharmacy(c, u, "cash_count")
     ph = u["pharmacy_id"]
     with DB_LOCK:
         sess = c.execute("SELECT * FROM cash_sessions WHERE pharmacy_id=? AND user_id=? AND status='open' ORDER BY id DESC LIMIT 1", (ph, u["id"])).fetchone()
         if not sess:
             raise Conflict("Aucune session de caisse ouverte à clôturer.")
-        sales = c.execute("SELECT method, total FROM sales WHERE pharmacy_id=? AND user_id=? AND ts>=?", (ph, u["id"], sess["opened_at"])).fetchall()
-        cash_sales = sum(s["total"] for s in sales if s["method"] == "cash")
-        om_sales = sum(s["total"] for s in sales if s["method"] in ("om", "mtn_momo", "orange_money"))
+
+        # Calcul via billetage si fourni
+        if isinstance(billetage, dict) and billetage:
+            computed = (
+                int(billetage.get("10000", 0)) * 10000 +
+                int(billetage.get("5000", 0)) * 5000 +
+                int(billetage.get("2000", 0)) * 2000 +
+                int(billetage.get("1000", 0)) * 1000 +
+                int(billetage.get("500", 0)) * 500 +
+                int(billetage.get("coins", 0))
+            )
+            if computed > 0 or counted_cash is None:
+                counted_cash = computed
+
+        sales = c.execute("SELECT method, total, insurer_part FROM sales WHERE pharmacy_id=? AND user_id=? AND ts>=?", (ph, u["id"], sess["opened_at"])).fetchall()
+        cash_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] == "cash")
+        om_sales = sum(s["total"] for s in sales if s["method"] in ("om", "orange_money", "mtn_momo"))
         card_sales = sum(s["total"] for s in sales if s["method"] == "card")
         expected_cash = sess["opening_balance"] + cash_sales
         diff_cash = int(counted_cash) - expected_cash
 
+        p_cfg = c.execute("SELECT cash_discrepancy_threshold FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        thresh = int(p_cfg["cash_discrepancy_threshold"]) if p_cfg and p_cfg["cash_discrepancy_threshold"] is not None else 1000
+        if abs(diff_cash) > thresh and not (comments or "").strip():
+            raise Conflict(f"Écart de caisse ({diff_cash} FCFA) supérieur au seuil ({thresh} FCFA) : un commentaire justificatif est obligatoire.")
+
         c.execute("""
             UPDATE cash_sessions
-            SET counted_cash=?, expected_cash=?, diff_cash=?, total_om=?, total_card=?, status='closed', comments=?, closed_at=?
+            SET counted_cash=?, expected_cash=?, diff_cash=?, total_om=?, total_card=?,
+                billetage_json=?, declared_om=?, declared_momo=?, declared_card=?, declared_insurance=?,
+                status='closed', comments=?, closed_at=?
             WHERE id=? AND pharmacy_id=?
-        """, (int(counted_cash), expected_cash, diff_cash, om_sales, card_sales, comments, now(), sess["id"], ph))
+        """, (int(counted_cash), expected_cash, diff_cash, om_sales, card_sales,
+              json.dumps(billetage or {}), int(declared_om or 0), int(declared_momo or 0),
+              int(declared_card or 0), int(declared_insurance or 0), comments, now(), sess["id"], ph))
 
-        # Enregistrement dans cash_closings pour la supervision du titulaire
         c.execute("""
             INSERT INTO cash_closings(pharmacy_id, branch_id, user_id, date_str, initial_cash, counted_cash, theoretical_cash, diff_cash, total_om, total_card, total_day, ts)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
@@ -1214,7 +1298,11 @@ def close_cash_register(c, u, counted_cash, comments=""):
                              f"Clôture caisse par {u['username']} avec un écart de {diff_cash} FCFA.", "warning")
 
     audit_pharmacy(c, u, "cash_register_close", {"session_id": sess["id"], "diff_cash": diff_cash})
-    return {"status": "closed", "expected_cash": expected_cash, "counted_cash": int(counted_cash), "diff_cash": diff_cash}
+    return {
+        "status": "closed", "expected_cash": expected_cash, "counted_cash": int(counted_cash),
+        "diff_cash": diff_cash, "cash_sales": cash_sales, "om_sales": om_sales, "card_sales": card_sales,
+        "opening_balance": sess["opening_balance"], "comments": comments
+    }
 
 def list_expiring_lots(c, u, days_filter="90"):
     """Module dédié aux péremptions (source unique). Masque les coûts financiers aux employés non autorisés."""
@@ -1381,6 +1469,53 @@ def submit_inventory_count(c, u, lot_id, counted_qty, note=""):
                              f"{u['username']} a compté {counted_qty} au lieu de {sys_qty} pour le lot {lot['lot_no']}.", "warning")
     audit_pharmacy(c, u, "inventory_count", {"count_id": cid, "lot_id": lot_id, "discrepancy": disc})
     return {"count_id": cid, "discrepancy": disc, "approval_request_id": req_id}
+
+def list_physical_count_items(c, u, category=""):
+    """Inventaire à l'aveugle (Point D) : masque la quantité système aux caissiers et magasiniers."""
+    need_pharmacy(c, u, "count")
+    ph = u["pharmacy_id"]
+    show_sys = u.get("role") in ("owner", "auditor")
+    with DB_LOCK:
+        sql = """
+            SELECT l.id, l.drug_id, l.lot_no, l.expiry, l.expiry_date, l.qty, l.storage_location,
+                   d.name as drug_name, d.category, d.dosage, d.form
+            FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+            WHERE l.pharmacy_id=? AND l.qty>=0
+        """
+        params = [ph]
+        if category:
+            sql += " AND d.category=?"
+            params.append(category)
+        sql += " ORDER BY d.name, l.expiry_date"
+        rows = c.execute(sql, tuple(params)).fetchall()
+        results = []
+        for r in rows:
+            info = compute_expiry_info(r["expiry"], r["expiry_date"])
+            item = {
+                "id": r["id"], "drug_id": r["drug_id"], "drug_name": r["drug_name"],
+                "category": r["category"] or "Général", "lot_no": r["lot_no"],
+                "expiry": r["expiry"], "expiry_fr": info["expiry_fr"],
+                "storage_location": r["storage_location"] or "Rayon Principal"
+            }
+            if show_sys:
+                item["system_qty"] = r["qty"]
+            results.append(item)
+        return results
+
+def submit_inventory_count_batch(c, u, items):
+    """Soumission groupée de l'inventaire physique à l'aveugle (Point D)."""
+    need_pharmacy(c, u, "count")
+    if not items:
+        raise Conflict("Aucune quantité saisie.")
+    submitted, flagged = 0, 0
+    for it in items:
+        if it.get("counted_qty") is None or str(it.get("counted_qty")).strip() == "":
+            continue
+        res = submit_inventory_count(c, u, int(it["lot_id"]), int(it["counted_qty"]), it.get("note", ""))
+        submitted += 1
+        if res["discrepancy"] != 0:
+            flagged += 1
+    return {"submitted": submitted, "discrepancies_flagged": flagged}
 
 def submit_approval_request(c, u, request_type, target_id, payload, reason):
     need_pharmacy(c, u, "requests")

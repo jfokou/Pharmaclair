@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v3';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v4';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -253,10 +253,21 @@ HTML_PAGE = """<!DOCTYPE html>
       <p style="text-align:center; font-size:0.88rem; color:var(--text-muted); margin-bottom:1.5rem;">Moins de périmés. Une caisse sous contrôle. Votre officine dans votre poche.</p>
       <form onsubmit="handleLogin(event)">
         <div style="margin-bottom:1rem;"><label style="font-size:0.8rem; font-weight:600;">Identifiant</label><input type="text" id="l-user" required></div>
-        <div style="margin-bottom:1.25rem;"><label style="font-size:0.8rem; font-weight:600;">Mot de passe</label><input type="password" id="l-pass" required></div>
+        <div style="margin-bottom:1rem;"><label style="font-size:0.8rem; font-weight:600;">Mot de passe</label><input type="password" id="l-pass" required></div>
+        <div id="login-error-box" style="display:none; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:0.6rem 0.8rem; border-radius:8px; font-size:0.84rem; margin-bottom:1rem;"></div>
         <button type="submit" class="btn btn-primary" style="width:100%;">Se Connecter</button>
       </form>
       <!--DEMO_ACCOUNTS-->
+    </div>
+  </div>
+
+  <!-- TOAST & INFO MODAL (Remplace tout alert/prompt natif) -->
+  <div id="app-toast" style="display:none; position:fixed; bottom:1.5rem; right:1.5rem; z-index:2000; padding:0.85rem 1.25rem; border-radius:10px; font-weight:600; font-size:0.9rem; box-shadow:0 10px 15px -3px rgb(0 0 0 / 0.15); max-width:420px;"></div>
+  <div id="info-modal" class="modal-overlay" style="display:none;">
+    <div class="login-container" style="max-width:540px; max-height:85vh; overflow-y:auto;">
+      <h3 id="im-title" style="margin-bottom:0.75rem;">Information</h3>
+      <div id="im-body" style="font-size:0.9rem; line-height:1.5; white-space:pre-line; margin-bottom:1.25rem;"></div>
+      <button class="btn btn-primary" style="width:100%;" onclick="document.getElementById('info-modal').style.display='none'">Fermer</button>
     </div>
   </div>
 
@@ -333,19 +344,57 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     };
 
+    let CSRF_TOKEN = sessionStorage.getItem('pc_csrf') || '';
+
+    function showToast(msg, type='info') {
+      const el = document.getElementById('app-toast');
+      if (!el) return;
+      el.style.display = 'block';
+      el.style.background = type === 'error' ? '#fef2f2' : (type === 'success' ? '#ecfdf5' : '#eff6ff');
+      el.style.color = type === 'error' ? '#991b1b' : (type === 'success' ? '#065f46' : '#1e40af');
+      el.style.border = '1px solid ' + (type === 'error' ? '#fecaca' : (type === 'success' ? '#a7f3d0' : '#bfdbfe'));
+      el.innerText = msg;
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4500);
+    }
+
+    function showModalInfo(title, bodyText) {
+      document.getElementById('im-title').innerText = title;
+      document.getElementById('im-body').style.whiteSpace = 'pre-line';
+      document.getElementById('im-body').innerText = bodyText;
+      document.getElementById('info-modal').style.display = 'flex';
+    }
+    function showModalHtml(title, htmlStr) {
+      document.getElementById('im-title').innerText = title;
+      document.getElementById('im-body').style.whiteSpace = 'normal';
+      document.getElementById('im-body').innerHTML = htmlStr;
+      document.getElementById('info-modal').style.display = 'flex';
+    }
+
     async function api(path, method='GET', body=null) {
       const headers = { 'Content-Type': 'application/json' };
-      const t = localStorage.getItem('token');
-      if (t) headers['Authorization'] = 'Bearer ' + t;
-      const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : null });
+      if (CSRF_TOKEN && method !== 'GET') headers['X-CSRF-Token'] = CSRF_TOKEN;
+      const res = await fetch(path, {
+        method, headers, credentials: 'same-origin',
+        body: body ? JSON.stringify(body) : null
+      });
       if (res.status === 401 || res.status === 403) {
-        const txt = await res.text();
-        if (txt.includes('Session')) { localStorage.removeItem('token'); showLogin(); }
-        throw new Error(txt);
+        const err = await res.json().catch(() => ({ error: 'Accès refusé' }));
+        const msg = err.error || "Vous n'avez pas accès à cette section.";
+        if (msg.toLowerCase().includes('session')) {
+          CSRF_TOKEN = '';
+          sessionStorage.removeItem('pc_csrf');
+          showLogin();
+        } else {
+          showToast(msg, 'error');
+        }
+        throw new Error(msg);
       }
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(err.error || 'Erreur serveur');
+        const msg = err.error || 'Erreur serveur';
+        showToast(msg, 'error');
+        throw new Error(msg);
       }
       return await res.json();
     }
@@ -354,14 +403,36 @@ HTML_PAGE = """<!DOCTYPE html>
     function fillL(u, p) { document.getElementById('l-user').value = u; document.getElementById('l-pass').value = p; }
     async function handleLogin(e) {
       e.preventDefault();
+      const errBox = document.getElementById('login-error-box');
+      errBox.style.display = 'none';
       try {
-        const res = await api('/login', 'POST', { username: document.getElementById('l-user').value, password: document.getElementById('l-pass').value });
-        localStorage.setItem('token', res.token);
+        const res = await fetch('/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username: document.getElementById('l-user').value, password: document.getElementById('l-pass').value })
+        });
+        const data = await res.json().catch(() => ({ error: 'Erreur de connexion.' }));
+        if (!res.ok) {
+          errBox.innerText = data.error || 'Identifiant ou mot de passe incorrect.';
+          errBox.style.display = 'block';
+          return;
+        }
+        CSRF_TOKEN = data.csrf_token || '';
+        sessionStorage.setItem('pc_csrf', CSRF_TOKEN);
         document.getElementById('login-modal').style.display = 'none';
         await initSession();
-      } catch (err) { alert('Connexion refusée : ' + err.message); }
+      } catch (err) {
+        errBox.innerText = 'Impossible de contacter le serveur.';
+        errBox.style.display = 'block';
+      }
     }
-    function logout() { localStorage.removeItem('token'); location.reload(); }
+    async function logout() {
+      try { await api('/logout', 'POST'); } catch (e) {}
+      CSRF_TOKEN = '';
+      sessionStorage.removeItem('pc_csrf');
+      location.reload();
+    }
     function toggleLang() { LANG = LANG === 'fr' ? 'en' : 'fr'; initSession(); }
 
     const TR_ROLE = {
@@ -399,10 +470,10 @@ HTML_PAGE = """<!DOCTYPE html>
     });
 
     async function initSession() {
-      if (!localStorage.getItem('token')) return showLogin();
       try {
         CURRENT_USER = await api('/me');
-        document.getElementById('topbar-user').innerText = `${CURRENT_USER.username} (${trRole(CURRENT_USER.role)})`;
+        const dispName = CURRENT_USER.full_name || CURRENT_USER.username;
+        document.getElementById('topbar-user').innerText = `${dispName} — ${trRole(CURRENT_USER.role)}`;
         if (['superadmin', 'sales_rep', 'support'].includes(CURRENT_USER.role)) {
           setupPlatformAdminUI();
         } else {
@@ -500,7 +571,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
     async function extendSub(phId, days) {
       await api('/api/platform/extend', 'POST', { pharmacy_id: phId, days });
-      alert('Abonnement prolongé.');
+      showToast('Abonnement prolongé.', 'success');
       loadPlatformDashboard();
     }
 
@@ -530,7 +601,7 @@ HTML_PAGE = """<!DOCTYPE html>
         owner_username: document.getElementById('ob-user').value,
         owner_password: document.getElementById('ob-pass').value
       });
-      alert('Pharmacie créée avec isolation complète.');
+      showToast('Pharmacie créée avec isolation complète.', 'success');
       loadPlatformDashboard();
     }
 
@@ -599,7 +670,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <button class="nav-btn" onclick="loadPOS()">Point de vente</button>
           <button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>
           <button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>
-          <button class="nav-btn" onclick="loadPatientsView()">Ordonnances</button>
+          <button class="nav-btn" onclick="${(CURRENT_USER.permissions||[]).includes('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>
           <button class="nav-btn" onclick="loadPsychotropicsView()">Ordonnancier psychotropes</button>
           <button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>
           <button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>
@@ -624,7 +695,7 @@ HTML_PAGE = """<!DOCTYPE html>
           ${['cashier','branch_manager','accountant'].includes(r) ? `<button class="nav-btn" onclick="loadMyCashRegister()">Ma caisse</button>` : ''}
           <div class="nav-section">OPÉRATIONS PHARMACEUTIQUES</div>
           <button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>
-          <button class="nav-btn" onclick="loadPatientsView()">Ordonnances</button>
+          <button class="nav-btn" onclick="${(CURRENT_USER.permissions||[]).includes('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>
           <button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>
           <button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>
           ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>` : ''}
@@ -642,7 +713,9 @@ HTML_PAGE = """<!DOCTYPE html>
       const ws = await api('/api/employee/workspace');
       document.getElementById('topbar-org-name').innerText = ws.pharmacy_name || 'Officine';
       const isOpen = !!ws.cash_session;
-      const openTime = isOpen ? (ws.cash_session.opened_at || '').slice(11, 16).replace(':', ' h ') : '';
+      const isOverdue = isOpen && ws.cash_session.is_overdue;
+      const canRec = (CURRENT_USER.role === 'owner' || CURRENT_USER.role === 'stock' || CURRENT_USER.role === 'pharmacist' || CURRENT_USER.role === 'branch_manager' || (CURRENT_USER.permissions||[]).includes('receive'));
+      const canViewAllRx = (CURRENT_USER.permissions||[]).includes('prescription_view_all');
 
       document.getElementById('main-content').innerHTML = `
         <div style="margin-bottom:1.25rem;">
@@ -650,12 +723,12 @@ HTML_PAGE = """<!DOCTYPE html>
           <p style="font-size:0.9rem; color:var(--text-muted); margin-top:0.2rem;">${ws.date_display}</p>
         </div>
 
-        <div style="background:${isOpen ? '#ecfdf5' : '#fef2f2'}; border:1px solid ${isOpen ? '#a7f3d0' : '#fecaca'}; border-radius:12px; padding:0.95rem 1.25rem; margin-bottom:1.5rem; display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="loadMyCashRegister()">
-          <div style="display:flex; align-items:center; gap:0.6rem; font-weight:700; color:${isOpen ? '#065f46' : '#991b1b'};">
-            <span>${isOpen ? '✅ Caisse ouverte' : '🔒 Caisse fermée (Cliquer pour ouvrir)'}</span>
+        <div style="background:${!isOpen || isOverdue ? '#fef2f2' : '#ecfdf5'}; border:1px solid ${!isOpen || isOverdue ? '#fecaca' : '#a7f3d0'}; border-radius:12px; padding:0.95rem 1.25rem; margin-bottom:1.5rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; cursor:pointer;" onclick="loadMyCashRegister()">
+          <div style="display:flex; align-items:center; gap:0.6rem; font-weight:700; color:${!isOpen || isOverdue ? '#991b1b' : '#065f46'};">
+            <span>${!isOpen ? '🔒 Caisse fermée (Cliquer pour ouvrir)' : (isOverdue ? `⚠️ Caisse non clôturée depuis ${ws.cash_session.days_open} jour(s) — Clôturer avant de vendre` : '✅ Caisse ouverte')}</span>
           </div>
-          <div style="font-size:0.85rem; color:${isOpen ? '#047857' : '#b91c1c'}; font-weight:600;">
-            ${isOpen ? 'Depuis ' + openTime : 'Ouvrir ma session'}
+          <div style="font-size:0.85rem; color:${!isOpen || isOverdue ? '#b91c1c' : '#047857'}; font-weight:600;">
+            ${isOpen ? 'Depuis le ' + (ws.cash_session.opened_at_fr || ws.cash_session.opened_at) : 'Ouvrir ma session'}
           </div>
         </div>
 
@@ -670,10 +743,11 @@ HTML_PAGE = """<!DOCTYPE html>
             <div><div style="font-weight:700; font-size:1rem;">Dossiers clients</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Rechercher ou enregistrer</div></div>
           </div>
 
+          ${canRec ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadSupplierReceptionModule()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">🚚</div>
             <div><div style="font-weight:700; font-size:1rem;">Réception fournisseur</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Enregistrer une livraison</div></div>
-          </div>
+          </div>` : ''}
 
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadInventoryView()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📦</div>
@@ -690,7 +764,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <div><div style="font-weight:700; font-size:1rem;">Inventaire</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Compter et signaler</div></div>
           </div>
 
-          <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadPatientsView()">
+          <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="${canViewAllRx ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📄</div>
             <div><div style="font-weight:700; font-size:1rem;">Ordonnances</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Saisir et transmettre</div></div>
           </div>
@@ -708,17 +782,18 @@ HTML_PAGE = """<!DOCTYPE html>
               <div><b>Vérifier les produits proches de la péremption</b><br><small style="color:var(--text-muted)">${ws.expiring_count} lot(s) concerné(s)</small></div>
               <span>›</span>
             </div>
+            ${canRec ? `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; border-bottom:1px solid var(--border); cursor:pointer;" onclick="loadSupplierReceptionModule()">
               <div><b>Réceptionner une livraison fournisseur</b><br><small style="color:var(--text-muted)">${ws.pending_deliveries_count} commande(s) attendue(s)</small></div>
               <span>›</span>
-            </div>
+            </div>` : ''}
             <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; border-bottom:1px solid var(--border); cursor:pointer;" onclick="loadPhysicalCountModule()">
               <div><b>Signaler les ruptures de stock</b><br><small style="color:var(--text-muted)">${ws.low_stock_count} référence(s) concernée(s)</small></div>
               <span>›</span>
             </div>
             ${(ws.tasks || []).map(t => `
               <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; background:#f8fafc; border-radius:8px;">
-                <div><b>${t.title}</b><br><small style="color:var(--text-muted)">${t.instructions}</small></div>
+                <div><b>${t.title}</b> <span class="badge badge-info">${trStatus(t.priority)}</span><br><small style="color:var(--text-muted)">${t.instructions}</small></div>
                 <button class="btn btn-primary btn-sm" onclick="completeTask(${t.id})">Terminer</button>
               </div>
             `).join('')}
@@ -727,32 +802,124 @@ HTML_PAGE = """<!DOCTYPE html>
       `;
     }
 
+    async function loadPrescriptionIntakeModule() {
+      const [custs, drugs] = await Promise.all([api('/api/customers'), api('/drugs')]);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card" style="max-width:720px;">
+          <div class="card-title">Saisie & Transmission d'Ordonnance</div>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:1rem;">Enregistrez l'ordonnance reçue au comptoir pour transmission au pharmacien titulaire. L'historique clinique complet reste réservé au pharmacien.</p>
+          <form onsubmit="submitPrescriptionIntake(event)" style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+            <div><label>Patient / Client</label><select id="rxi-cust" required>${custs.map(c=>`<option value="${c.id}">${c.name} (${c.phone})</option>`).join('')}</select></div>
+            <div><label>Médecin prescripteur</label><input id="rxi-doc" placeholder="Dr ..." required></div>
+            <div><label>Médicament prescrit</label><select id="rxi-drug" required>${drugs.map(d=>`<option value="${d.id}">${d.name} (${d.dosage||''})</option>`).join('')}</select></div>
+            <div><label>Posologie</label><input id="rxi-pos" placeholder="Ex: 1 cp matin et soir 7j" required></div>
+            <div><label>Renouvellements</label><input type="number" id="rxi-ref" value="1" min="1" required></div>
+            <div><label>Date limite validité</label><input type="date" id="rxi-exp" value="2027-12-31" required></div>
+            <div style="grid-column:span 2;"><button type="submit" class="btn btn-primary" style="width:100%;">Transmettre l'ordonnance au pharmacien</button></div>
+          </form>
+        </div>
+      `;
+    }
+    async function submitPrescriptionIntake(e) {
+      e.preventDefault();
+      try {
+        const res = await api('/api/prescriptions/intake', 'POST', {
+          customer_id: parseInt(document.getElementById('rxi-cust').value),
+          doctor: document.getElementById('rxi-doc').value.trim(),
+          drug_id: parseInt(document.getElementById('rxi-drug').value),
+          posology: document.getElementById('rxi-pos').value.trim(),
+          refills_total: parseInt(document.getElementById('rxi-ref').value || 1),
+          expiry_date: document.getElementById('rxi-exp').value
+        });
+        showToast('Ordonnance transmise pour validation (N° ' + res.prescription_id + ').', 'success');
+        e.target.reset();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+
+    function updateBilletageTotal() {
+      const denoms = [10000, 5000, 2000, 1000, 500];
+      let tot = 0;
+      denoms.forEach(d => {
+        const q = parseInt(document.getElementById('bil-' + d)?.value || 0) || 0;
+        const sub = q * d;
+        const subEl = document.getElementById('bil-sub-' + d);
+        if (subEl) subEl.innerText = fmtFCFA(sub);
+        tot += sub;
+      });
+      const coins = parseInt(document.getElementById('bil-coins')?.value || 0) || 0;
+      tot += coins;
+      const totEl = document.getElementById('bil-total-disp');
+      if (totEl) totEl.innerText = fmtFCFA(tot);
+      return tot;
+    }
+
     async function loadMyCashRegister() {
       const reg = await api('/api/cash_register/me');
       const s = reg.session;
       const isOpen = s && s.status === 'open';
       document.getElementById('main-content').innerHTML = `
-        <div class="card" style="max-width:600px;">
-          <div class="card-title">Ma Caisse Individuelle (${CURRENT_USER.username})</div>
+        <div class="card" style="max-width:780px;">
+          <div class="card-title">
+            <span>Ma Caisse Individuelle (${CURRENT_USER.full_name || CURRENT_USER.username})</span>
+            ${isOpen ? `<span class="badge ${reg.is_overdue ? 'badge-danger' : 'badge-success'}">Ouverte depuis le ${s.opened_at_fr || s.opened_at}</span>` : ''}
+          </div>
           ${!isOpen ? `
             <p style="margin-bottom:1rem; color:var(--text-muted);">Votre caisse est actuellement fermée. Saisissez votre fond de caisse initial pour démarrer.</p>
             <form onsubmit="openRegister(event)">
               <label>Fond de caisse d'ouverture (FCFA)</label>
-              <input type="number" id="reg-open-amt" value="50000" required style="margin:0.5rem 0 1rem;">
+              <input type="number" id="reg-open-amt" value="50000" min="0" required style="margin:0.5rem 0 1rem;">
               <button type="submit" class="btn btn-primary" style="width:100%;">Ouvrir ma caisse</button>
             </form>
           ` : `
-            <div class="kpi-grid">
-              <div class="kpi-card"><div class="kpi-label">Fond Initial</div><div class="kpi-val">${s.opening_balance.toLocaleString()} F</div></div>
-              <div class="kpi-card sec"><div class="kpi-label">Ventes Espèces</div><div class="kpi-val">${reg.cash_sales.toLocaleString()} F</div></div>
-              <div class="kpi-card acc"><div class="kpi-label">Espèces Attendues</div><div class="kpi-val">${reg.expected_cash.toLocaleString()} F</div></div>
-            </div>
+            ${reg.is_overdue ? `<div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-weight:700;">⚠️ Cette caisse est ouverte depuis ${reg.days_open} jour(s). Clôture obligatoire avant toute nouvelle vente.</div>` : ''}
+            ${reg.blind_mode ? `
+              <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.88rem;">
+                🔒 <b>Clôture à l'aveugle :</b> comptez physiquement vos billets, pièces et encaissements électroniques. Les montants attendus et les écarts s'afficheront sur le Rapport Z après validation.
+              </div>
+            ` : `
+              <div class="kpi-grid">
+                <div class="kpi-card"><div class="kpi-label">Fond Initial</div><div class="kpi-val">${fmtFCFA(s.opening_balance)}</div></div>
+                <div class="kpi-card sec"><div class="kpi-label">Ventes Espèces</div><div class="kpi-val">${fmtFCFA(reg.cash_sales)}</div></div>
+                <div class="kpi-card acc"><div class="kpi-label">Espèces Attendues</div><div class="kpi-val">${fmtFCFA(reg.expected_cash)}</div></div>
+              </div>
+            `}
             <form onsubmit="closeRegister(event)">
-              <label>Espèces comptées physiquement (FCFA)</label>
-              <input type="number" id="reg-close-amt" required style="margin:0.4rem 0 0.75rem;">
-              <label>Commentaire de clôture</label>
-              <input type="text" id="reg-close-note" placeholder="RAS" style="margin:0.4rem 0 1rem;">
-              <button type="submit" class="btn btn-danger" style="width:100%;">Clôturer ma caisse</button>
+              <h4 style="margin-bottom:0.5rem; font-size:0.95rem;">Billetage Espèces (FCFA)</h4>
+              <table style="margin-bottom:1rem;">
+                <thead><tr><th>Coupure</th><th>Quantité</th><th>Sous-total</th></tr></thead>
+                <tbody>
+                  ${[10000, 5000, 2000, 1000, 500].map(d => `
+                    <tr>
+                      <td><b>${d.toLocaleString('fr-FR')} FCFA</b></td>
+                      <td><input type="number" id="bil-${d}" value="0" min="0" oninput="updateBilletageTotal()" style="width:100px;"></td>
+                      <td id="bil-sub-${d}">0 FCFA</td>
+                    </tr>
+                  `).join('')}
+                  <tr>
+                    <td><b>Pièces / Monnaie (montant direct)</b></td>
+                    <td><input type="number" id="bil-coins" value="0" min="0" oninput="updateBilletageTotal()" style="width:100px;"></td>
+                    <td>FCFA</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div style="background:#f8fafc; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; display:flex; justify-content:space-between; font-weight:800;">
+                <span>Total espèces comptées :</span>
+                <span id="bil-total-disp" style="color:var(--primary-dark);">0 FCFA</span>
+              </div>
+
+              <h4 style="margin-bottom:0.5rem; font-size:0.95rem;">Autres modes d'encaissement déclarés (FCFA)</h4>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-bottom:1rem;">
+                <div><label>Orange Money</label><input type="number" id="decl-om" value="0" min="0"></div>
+                <div><label>MTN MoMo</label><input type="number" id="decl-momo" value="0" min="0"></div>
+                <div><label>Carte bancaire</label><input type="number" id="decl-card" value="0" min="0"></div>
+                <div><label>Tiers payant / Assurance</label><input type="number" id="decl-ins" value="0" min="0"></div>
+              </div>
+
+              <label>Commentaire de clôture (obligatoire si écart > ${fmtFCFA(reg.cash_discrepancy_threshold || 1000)})</label>
+              <input type="text" id="reg-close-note" placeholder="RAS ou explication d'écart..." style="margin:0.4rem 0 1rem;">
+              <button type="submit" class="btn btn-danger" style="width:100%;">Valider et clôturer ma caisse</button>
             </form>
           `}
         </div>
@@ -760,17 +927,63 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     async function openRegister(e) {
       e.preventDefault();
-      await api('/api/cash_register/open', 'POST', { opening_balance: parseInt(document.getElementById('reg-open-amt').value) });
-      loadMyCashRegister();
+      try {
+        await api('/api/cash_register/open', 'POST', { opening_balance: parseInt(document.getElementById('reg-open-amt').value || 0) });
+        showToast('Caisse ouverte avec succès.', 'success');
+        loadMyCashRegister();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     }
     async function closeRegister(e) {
       e.preventDefault();
-      const res = await api('/api/cash_register/close', 'POST', {
-        counted_cash: parseInt(document.getElementById('reg-close-amt').value),
-        comments: document.getElementById('reg-close-note').value
-      });
-      alert(`Caisse clôturée ! Écart constaté : ${res.diff_cash} FCFA`);
-      loadMyCashRegister();
+      try {
+        const bil = {
+          '10000': parseInt(document.getElementById('bil-10000')?.value || 0) || 0,
+          '5000': parseInt(document.getElementById('bil-5000')?.value || 0) || 0,
+          '2000': parseInt(document.getElementById('bil-2000')?.value || 0) || 0,
+          '1000': parseInt(document.getElementById('bil-1000')?.value || 0) || 0,
+          '500': parseInt(document.getElementById('bil-500')?.value || 0) || 0,
+          'coins': parseInt(document.getElementById('bil-coins')?.value || 0) || 0,
+        };
+        const countedCash = updateBilletageTotal();
+        const res = await api('/api/cash_register/close', 'POST', {
+          counted_cash: countedCash,
+          billetage: bil,
+          declared_om: parseInt(document.getElementById('decl-om')?.value || 0) || 0,
+          declared_momo: parseInt(document.getElementById('decl-momo')?.value || 0) || 0,
+          declared_card: parseInt(document.getElementById('decl-card')?.value || 0) || 0,
+          declared_insurance: parseInt(document.getElementById('decl-ins')?.value || 0) || 0,
+          comments: document.getElementById('reg-close-note').value.trim()
+        });
+        const diffColor = res.diff_cash === 0 ? '#059669' : '#dc2626';
+        document.getElementById('main-content').innerHTML = `
+          <div class="card" style="max-width:720px;">
+            <div class="card-title">
+              <span>Rapport Z de Clôture de Caisse</span>
+              <span class="badge badge-success">Clôturée</span>
+            </div>
+            <table>
+              <thead><tr><th>Rubrique</th><th>Attendu</th><th>Déclaré / Compté</th><th>Écart</th></tr></thead>
+              <tbody>
+                <tr><td>Fond de caisse initial</td><td>${fmtFCFA(res.opening_balance)}</td><td>-</td><td>-</td></tr>
+                <tr><td>Espèces (Fond + Ventes ${fmtFCFA(res.cash_sales)})</td><td>${fmtFCFA(res.expected_cash)}</td><td><b>${fmtFCFA(res.counted_cash)}</b></td><td style="color:${diffColor}; font-weight:800;">${res.diff_cash >= 0 ? '+' : ''}${fmtFCFA(res.diff_cash)}</td></tr>
+                <tr><td>Orange Money</td><td>${fmtFCFA(res.expected_om)}</td><td>${fmtFCFA(res.declared_om)}</td><td>${fmtFCFA(res.diff_om)}</td></tr>
+                <tr><td>MTN MoMo</td><td>${fmtFCFA(res.expected_momo)}</td><td>${fmtFCFA(res.declared_momo)}</td><td>${fmtFCFA(res.diff_momo)}</td></tr>
+                <tr><td>Carte bancaire</td><td>${fmtFCFA(res.expected_card)}</td><td>${fmtFCFA(res.declared_card)}</td><td>${fmtFCFA(res.diff_card)}</td></tr>
+                <tr><td>Tiers payant / Assurance</td><td>${fmtFCFA(res.expected_insurance)}</td><td>${fmtFCFA(res.declared_insurance)}</td><td>${fmtFCFA(res.diff_insurance)}</td></tr>
+              </tbody>
+            </table>
+            <div style="display:flex; gap:0.75rem; margin-top:1rem;">
+              <button class="btn btn-primary" onclick="window.print()">🖨️ Imprimer Rapport Z</button>
+              <button class="btn btn-secondary" onclick="loadMyCashRegister()">Nouvelle session</button>
+            </div>
+          </div>
+        `;
+        showToast('Caisse clôturée. Rapport Z généré.', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     }
 
     async function loadExpiringModule(days='90') {
@@ -908,7 +1121,7 @@ HTML_PAGE = """<!DOCTYPE html>
     function addByBarcode(code) {
       const drugs = window.DRUGS_FOR_REC || [];
       const found = drugs.find(d => d.barcode === code.trim() || d.ref === code.trim());
-      if (!found) return alert('Code-barres ou référence introuvable : ' + code);
+      if (!found) return showToast('Code-barres ou référence introuvable : ' + code, 'error');
       RECEPTION_LINES.push({ drug_id: found.id, lot_no: '', expiry: '2027-12', qty: 1, condition: 'ok' });
       renderReceptionLines();
     }
@@ -928,49 +1141,75 @@ HTML_PAGE = """<!DOCTYPE html>
         }
       });
       renderReceptionLines();
-      alert(added + ' ligne(s) importée(s) depuis le CSV.');
+      showToast(added + ' ligne(s) importée(s) depuis le CSV.', 'success');
     }
     async function submitDelivery(status) {
       const bl = document.getElementById('del-bl').value.trim();
       const sup = document.getElementById('del-sup').value.trim();
       const inv = (document.getElementById('del-inv')?.value || '').trim();
-      if (!bl) return alert('Veuillez saisir le numéro de Bon de Livraison (BL).');
+      if (!bl) return showToast('Veuillez saisir le numéro de Bon de Livraison (BL).', 'error');
       const validLines = RECEPTION_LINES.filter(l => l.lot_no && l.qty > 0);
-      if (!validLines.length) return alert('Veuillez renseigner au moins une ligne complète (N° Lot et Qté > 0).');
+      if (!validLines.length) return showToast('Veuillez renseigner au moins une ligne complète (N° Lot et Qté > 0).', 'error');
       const res = await api('/api/receive/delivery', 'POST', { supplier_name: sup, bl_number: bl, invoice_number: inv, status: status, items: validLines });
       RECEPTION_LINES = [];
-      alert(status === 'draft' ? `Brouillon #${res.receipt_id} enregistré.` : `Livraison BL ${bl} validée (${res.items_count} lignes) et mise en stock !`);
+      showToast(status === 'draft' ? `Brouillon #${res.receipt_id} enregistré.` : `Livraison BL ${bl} validée (${res.items_count} lignes) et mise en stock !`, 'success');
       loadSupplierReceptionModule();
     }
 
-    async function loadPhysicalCountModule() {
-      const lots = await api('/api/lots/expiring?days=3650');
+    let COUNT_ITEMS_CACHE = [];
+    async function loadPhysicalCountModule(cat='') {
+      const items = await api('/api/inventory/count_items' + (cat ? '?category=' + encodeURIComponent(cat) : ''));
+      COUNT_ITEMS_CACHE = Array.isArray(items) ? items : [];
+      const isBlind = !(COUNT_ITEMS_CACHE.length && COUNT_ITEMS_CACHE[0].system_qty !== undefined);
+      const cats = [...new Set(COUNT_ITEMS_CACHE.map(i => i.category || 'Général'))].sort();
       document.getElementById('main-content').innerHTML = `
         <div class="card">
-          <div class="card-title">Inventaire Physique & Signalement d'Écarts</div>
+          <div class="card-title">
+            <span>Inventaire Physique${isBlind ? " (Comptage à l'aveugle)" : ""}</span>
+            <select id="cnt-cat" onchange="loadPhysicalCountModule(this.value)" style="max-width:220px;">
+              <option value="">Toutes catégories</option>
+              ${cats.map(c => `<option value="${c}" ${c===cat?'selected':''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          ${isBlind ? `<p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.75rem;">Comptez les boîtes physiquement présentes en rayon sans connaître le stock théorique, puis soumettez le comptage au titulaire.</p>` : ''}
           <table>
-            <thead><tr><th>Médicament</th><th>Lot</th><th>Stock Système</th><th>Quantité Comptée</th><th>Note</th><th>Action</th></tr></thead>
-            <tbody>${lots.map(l=>`
+            <thead><tr><th>Médicament</th><th>Catégorie</th><th>Lot</th><th>Expiration</th>${isBlind ? '' : '<th>Stock Système</th>'}<th>Quantité Comptée</th><th>Motif / Note</th></tr></thead>
+            <tbody>${COUNT_ITEMS_CACHE.map(l=>`
               <tr>
                 <td><b>${l.drug_name}</b></td>
+                <td>${l.category || 'Général'}</td>
                 <td><code>${l.lot_no}</code></td>
-                <td>${l.qty}</td>
-                <td><input type="number" id="cnt-${l.id}" value="${l.qty}" style="width:90px;"></td>
+                <td>${l.expiry}</td>
+                ${isBlind ? '' : `<td>${l.system_qty}</td>`}
+                <td><input type="number" min="0" id="cnt-${l.id}" value="" placeholder="Saisir..." style="width:95px;"></td>
                 <td><input type="text" id="note-${l.id}" placeholder="Motif si écart..."></td>
-                <td><button class="btn btn-primary btn-sm" onclick="submitCount(${l.id})">Soumettre</button></td>
               </tr>
-            `).join('')}</tbody>
+            `).join('') || '<tr><td colspan="7" style="text-align:center;">Aucun lot actif dans cette catégorie.</td></tr>'}</tbody>
           </table>
+          <div style="margin-top:1rem; text-align:right;">
+            <button class="btn btn-primary" onclick="submitBatchCount()">Soumettre tout le comptage</button>
+          </div>
         </div>
       `;
     }
-    async function submitCount(lotId) {
-      const qty = parseInt(document.getElementById('cnt-' + lotId).value);
-      const note = document.getElementById('note-' + lotId).value;
-      const res = await api('/api/inventory/count', 'POST', { lot_id: lotId, counted_qty: qty, note });
-      if (res.discrepancy === 0) alert('Stock confirmé exact !');
-      else alert(`Écart de ${res.discrepancy} unité(s) signalé au titulaire pour approbation.`);
-      loadPhysicalCountModule();
+    async function submitBatchCount() {
+      const items = [];
+      for (const l of COUNT_ITEMS_CACHE) {
+        const val = document.getElementById('cnt-' + l.id)?.value;
+        if (val !== undefined && val.trim() !== '') {
+          const q = parseInt(val);
+          if (isNaN(q) || q < 0) return showToast('Quantité invalide pour ' + l.drug_name, 'error');
+          items.push({ lot_id: l.id, counted_qty: q, note: document.getElementById('note-' + l.id)?.value || '' });
+        }
+      }
+      if (!items.length) return showToast('Veuillez saisir au moins une quantité comptée.', 'error');
+      try {
+        const res = await api('/api/inventory/count_batch', 'POST', { items });
+        showToast(`${res.submitted} lot(s) soumis (${res.discrepancies} écart(s) signalé(s) au titulaire).`, 'success');
+        loadPhysicalCountModule(document.getElementById('cnt-cat')?.value || '');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     }
 
     let CUSTOMERS_CACHE = [];
@@ -1015,17 +1254,31 @@ HTML_PAGE = """<!DOCTYPE html>
     async function editCust(id) {
       const c = CUSTOMERS_CACHE.find(x => x.id === id);
       if (!c) return;
-      const newName = prompt('Nom complet :', c.name);
-      if (!newName) return;
-      const newPhone = prompt('Téléphone :', c.phone);
-      const newIns = prompt('Assurance / Tiers payant :', c.insurance_info || '');
-      await api('/api/customers/update', 'POST', { customer_id: id, name: newName, phone: newPhone || c.phone, insurance_info: newIns || '' });
+      showModalHtml('Modifier le client', `
+        <form onsubmit="saveEditCust(event, ${id})" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <div><label>Nom complet</label><input id="ec-name" value="${(c.name||'').replace(/"/g,'&quot;')}" required></div>
+          <div><label>Téléphone</label><input id="ec-phone" value="${(c.phone||'').replace(/"/g,'&quot;')}" required></div>
+          <div><label>Assurance / Tiers payant</label><input id="ec-ins" value="${(c.insurance_info||'').replace(/"/g,'&quot;')}"></div>
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </form>
+      `);
+    }
+    async function saveEditCust(e, id) {
+      e.preventDefault();
+      await api('/api/customers/update', 'POST', {
+        customer_id: id,
+        name: document.getElementById('ec-name').value.trim(),
+        phone: document.getElementById('ec-phone').value.trim(),
+        insurance_info: document.getElementById('ec-ins').value.trim()
+      });
+      document.getElementById('info-modal').style.display = 'none';
+      showToast('Dossier client mis à jour.', 'success');
       loadCustomersModule();
     }
     async function viewCustHistory(id) {
       const d = await api('/api/customers/' + id);
-      const txs = (d.transactions || []).map(t => `- Ticket ${t.receipt_no} : ${t.total.toLocaleString()} F (${t.ts})`).join('\\n');
-      alert(`Dossier Client : ${d.name} (${d.phone})\\nTransactions récentes :\\n${txs || 'Aucune transaction'}`);
+      const txs = (d.transactions || []).map(t => `- Ticket ${t.receipt_no} : ${fmtFCFA(t.total)} (${fmtDateTimeFR(t.ts)})`).join('\\n');
+      showModalInfo(`Dossier Client : ${d.name} (${d.phone})`, `Transactions récentes :\\n${txs || 'Aucune transaction'}`);
     }
     async function createCust(e) {
       e.preventDefault();
@@ -1043,8 +1296,8 @@ HTML_PAGE = """<!DOCTYPE html>
             <tr>
               <td><b>${t.title}</b><br><small>${t.instructions}</small></td>
               <td>${t.assignee_name || 'Équipe'}</td>
-              <td><span class="badge badge-info">${t.priority}</span></td>
-              <td><span class="badge ${t.status==='completed'?'badge-success':'badge-warning'}">${t.status}</span></td>
+              <td><span class="badge badge-info">${trStatus(t.priority)}</span></td>
+              <td><span class="badge ${t.status==='completed'?'badge-success':'badge-warning'}">${trStatus(t.status)}</span></td>
               <td>${t.status==='pending' ? `<button class="btn btn-primary btn-sm" onclick="completeTask(${t.id})">Terminer</button>` : '✓'}</td>
             </tr>
           `).join('')}</tbody></table>
@@ -1053,16 +1306,17 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     async function completeTask(id) {
       await api('/api/tasks/complete', 'POST', { task_id: id, completion_note: 'Effectué' });
-      alert('Tâche marquée terminée.');
+      showToast('Tâche marquée terminée.', 'success');
       if (CURRENT_USER.role === 'owner') loadTasksModule(); else loadEmployeeWorkspace();
     }
 
     async function loadApprovalsModule() {
       const reqs = await api('/api/approvals');
       const isApprover = ['owner', 'branch_manager'].includes(CURRENT_USER.role);
+      const title = isApprover ? "Centre d'Approbations & Demandes d'Ajustement" : "Mes demandes";
       document.getElementById('main-content').innerHTML = `
         <div class="card">
-          <div class="card-title">Centre d'Approbations & Demandes d'Ajustement</div>
+          <div class="card-title">${title}</div>
           <table><thead><tr><th>Type</th><th>Employé</th><th>Motif</th><th>Statut</th><th>Action</th></tr></thead>
           <tbody>${reqs.map(r=>`
             <tr>
@@ -1245,10 +1499,10 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function addCart(id) {
       const d = DRUGS.find(x => x.id === id);
-      if (!d || d.sellable <= 0) return alert('Stock indisponible ou lot périmé.');
+      if (!d || d.sellable <= 0) return showToast('Stock indisponible ou lot périmé.', 'error');
       const ex = CART.find(x => x.drug_id === id);
       if (ex) {
-        if (ex.qty + 1 > d.sellable) return alert(`Stock maximum vendable atteint (${d.sellable} boîtes disponibles).`);
+        if (ex.qty + 1 > d.sellable) return showToast(`Stock maximum vendable atteint (${d.sellable} boîtes disponibles).`, 'error');
         ex.qty += 1;
       } else {
         CART.push({
@@ -1263,7 +1517,7 @@ HTML_PAGE = """<!DOCTYPE html>
     function updateCartQty(idx, val) {
       const q = parseInt(val);
       if (isNaN(q) || q <= 0) { CART.splice(idx, 1); }
-      else if (q > CART[idx].max) { alert(`Stock vendable insuffisant (max: ${CART[idx].max}).`); CART[idx].qty = CART[idx].max; }
+      else if (q > CART[idx].max) { showToast(`Stock vendable insuffisant (max: ${CART[idx].max}).`, 'error'); CART[idx].qty = CART[idx].max; }
       else { CART[idx].qty = q; }
       renderCart();
     }
@@ -1344,7 +1598,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
     let PENDING_PRESC_INFO = null;
     async function checkout() {
-      if (!CART.length) return alert('Panier vide');
+      if (!CART.length) return showToast('Panier vide', 'error');
       const needsPresc = CART.some(i => i.regime === 'prescription' || i.regime === 'psychotropic');
       const needsPsycho = CART.some(i => i.regime === 'psychotropic');
       if (needsPresc && !PENDING_PRESC_INFO) {
@@ -1359,7 +1613,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const method = document.getElementById('pos-method').value;
       const rawPaid = document.getElementById('pos-paid').value;
       const paid = method === 'cash' ? parseInt(rawPaid || tot) : tot;
-      if (paid < tot) return alert('Montant reçu insuffisant.');
+      if (paid < tot) return showToast('Montant reçu insuffisant.', 'error');
 
       const momoOp = (method === 'orange_money' || method === 'mtn_momo') ? method : '';
       const payRef = document.getElementById('pos-momo-ref')?.value || '';
@@ -1375,10 +1629,10 @@ HTML_PAGE = """<!DOCTYPE html>
         openReceipt(res.sale_id);
         loadPOS();
       } catch (e) {
-        if (e.message && e.message.includes('Ordonnance')) return alert(e.message);
+        if (e.message && (e.message.includes('Ordonnance') || e.message.includes('caisse'))) return showToast(e.message, 'error');
         await PharmaLocalDB.queueOutbox({ event_id: 'EVT-' + Date.now(), event_type: 'sale', payload: { idem, items, method, paid, prescription_info: pinfo } });
         CART = []; renderCart();
-        alert('Mode hors-ligne : vente enregistrée dans la file de synchronisation.');
+        showToast('Mode hors-ligne : vente enregistrée dans la file de synchronisation.', 'info');
       }
     }
 
@@ -1426,7 +1680,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="card-title">
             <span>Stocks et Catalogue des Médicaments</span>
             <div style="display:flex; gap:0.5rem;">
-              ${canExport ? `<a class="btn btn-secondary btn-sm" href="/api/stock/export?token=${localStorage.getItem('token')}">📥 Export Valorisé CSV</a>` : ''}
+              ${canExport ? `<a class="btn btn-secondary btn-sm" href="/api/stock/export">📥 Export Valorisé CSV</a>` : ''}
               ${canEdit ? `<button class="btn btn-primary btn-sm" onclick="openDrugForm()">+ Nouveau produit</button>` : ''}
             </div>
           </div>
@@ -1535,7 +1789,7 @@ HTML_PAGE = """<!DOCTYPE html>
     async function viewAllLots(drugId, drugName) {
       const s = await api('/stock/' + drugId);
       const list = (s.lots || []).map(l => `- Lot ${l.lot_no} | Exp: ${l.expiry} | Qté: ${l.qty} | Statut: ${trStatus(l.status)}`).join('\\n');
-      alert(`Lots enregistrés pour ${drugName} :\\n${list || 'Aucun lot'}`);
+      showModalInfo(`Lots enregistrés pour ${drugName}`, list || 'Aucun lot');
     }
 
     async function loadPsychotropicsView() {
@@ -1544,7 +1798,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="card">
           <div class="card-title">
             <span>Ordonnancier des Psychotropes & Stupéfiants</span>
-            <a class="btn btn-secondary btn-sm" href="/api/psychotropics/export?token=${localStorage.getItem('token')}">📥 Exporter CSV (Inspection)</a>
+            <a class="btn btn-secondary btn-sm" href="/api/psychotropics/export">📥 Exporter CSV (Inspection)</a>
           </div>
           <table>
             <thead><tr><th>Date</th><th>N° Ordonnancier</th><th>Patient</th><th>Médecin</th><th>Médicament</th><th>Lot</th><th>Qté</th><th>Ticket</th></tr></thead>
@@ -1716,11 +1970,20 @@ HTML_PAGE = """<!DOCTYPE html>
       await api('/user/toggle_active', 'POST', { user_id: id, active });
       loadUsersView();
     }
-    async function resetEmpPw(id) {
-      const pw = prompt('Nouveau mot de passe (min 8 caractères en production) :');
-      if (!pw) return;
+    function resetEmpPw(id) {
+      showModalHtml('Réinitialiser le mot de passe', `
+        <form onsubmit="saveResetPw(event, ${id})" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <div><label>Nouveau mot de passe (min 8 caractères en production)</label><input type="password" id="rp-pw" required minlength="6"></div>
+          <button type="submit" class="btn btn-primary">Mettre à jour</button>
+        </form>
+      `);
+    }
+    async function saveResetPw(e, id) {
+      e.preventDefault();
+      const pw = document.getElementById('rp-pw').value;
       await api('/api/users/update', 'POST', { user_id: id, new_password: pw });
-      alert('Mot de passe mis à jour.');
+      document.getElementById('info-modal').style.display = 'none';
+      showToast('Mot de passe mis à jour.', 'success');
     }
 
     async function loadSettingsView() {
@@ -1780,7 +2043,7 @@ HTML_PAGE = """<!DOCTYPE html>
         footer: document.getElementById('s-footer').value,
         allow_cashier_receive: document.getElementById('s-cashier-rec').checked ? 1 : 0
       });
-      alert('Paramètres enregistrés.'); initSession();
+      showToast('Paramètres enregistrés.', 'success'); initSession();
     }
 
     async function loadSubscriptionView() {
@@ -1799,7 +2062,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     async function paySasPay(m) {
       const res = await api('/api/subscription/pay', 'POST', { months: m, method: 'orange_money', phone: '+237699000000' });
-      alert(`Abonnement renouvelé ! Réf : ${res.payment_ref} • Montant : ${fmtFCFA(res.amount)}`);
+      showToast(`Abonnement renouvelé ! Réf : ${res.payment_ref} • Montant : ${fmtFCFA(res.amount)}`, 'success');
       loadSubscriptionView();
     }
 
@@ -1810,21 +2073,40 @@ HTML_PAGE = """<!DOCTYPE html>
 
 def make_handler(c):
     class H(BaseHTTPRequestHandler):
-        def _send(self, code, data, content_type="application/json; charset=utf-8"):
+        def _send(self, code, data, content_type="application/json; charset=utf-8", extra_headers=None):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
+            if extra_headers:
+                for hk, hv in extra_headers:
+                    self.send_header(hk, hv)
             b = data.encode("utf-8") if isinstance(data, str) else json.dumps(data).encode("utf-8")
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
 
+        def _get_cookie_token(self):
+            raw = self.headers.get("Cookie") or ""
+            for part in raw.split(";"):
+                kv = part.strip()
+                if kv.startswith("pc_session="):
+                    return kv[len("pc_session="):].strip()
+            return ""
+
         def _get_auth_user(self):
-            token = (self.headers.get("Authorization") or "").replace("Bearer ", "").strip()
+            self._used_cookie_auth = False
+            hdr = self.headers.get("Authorization") or ""
+            if hdr.startswith("Bearer "):
+                token = hdr[7:].strip()
+            else:
+                token = self._get_cookie_token()
+                if token:
+                    self._used_cookie_auth = True
             if not token and "?" in self.path:
                 qs = parse_qs(urlparse(self.path).query)
                 token = qs.get("token", [""])[0]
+            self._auth_token = token
             return security.auth(c, token)
 
         def _run(self, method):
@@ -1858,14 +2140,28 @@ def make_handler(c):
 
             try:
                 if method == "POST" and path == "/login":
-                    return self._send(200, {"token": security.login(c, body["username"], body["password"], ip)})
+                    tok, csrf = security.login_session(c, body.get("username", ""), body.get("password", ""), ip)
+                    is_https = (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+                    ck = f"pc_session={tok}; HttpOnly; SameSite=Strict; Path=/" + ("; Secure" if is_https else "")
+                    return self._send(200, {"token": tok, "csrf_token": csrf}, extra_headers=[("Set-Cookie", ck)])
+
+                if method == "POST" and path == "/logout":
+                    tok = self._get_cookie_token() or (self.headers.get("Authorization") or "").replace("Bearer ", "").strip()
+                    if tok:
+                        security.logout_session(c, tok)
+                    return self._send(200, {"status": "ok"}, extra_headers=[("Set-Cookie", "pc_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")])
 
                 u = self._get_auth_user()
+                if method == "POST" and getattr(self, "_used_cookie_auth", False):
+                    csrf_hdr = self.headers.get("X-CSRF-Token") or ""
+                    if not csrf_hdr or csrf_hdr != (u.get("csrf_token") or ""):
+                        raise security.Denied("Jeton CSRF invalide ou manquant")
 
                 if method == "GET" and path == "/me":
                     return self._send(200, {
-                        "id": u["id"], "username": u["username"], "role": u["role"],
-                        "pharmacy_id": u["pharmacy_id"], "branch_id": u.get("branch_id")
+                        "id": u["id"], "username": u["username"], "full_name": u.get("full_name", ""),
+                        "role": u["role"], "pharmacy_id": u["pharmacy_id"], "branch_id": u.get("branch_id"),
+                        "permissions": sorted(list(security.get_user_perms(c, u)))
                     })
 
                 # --- ROUTES ADMINISTRATION PLATEFORME (/api/platform/*) ---
@@ -1890,13 +2186,24 @@ def make_handler(c):
                 if method == "POST" and path == "/api/cash_register/open":
                     return self._send(200, {"session_id": pharmacy_ops.open_cash_register(c, u, int(body.get("opening_balance", 0)))})
                 if method == "POST" and path == "/api/cash_register/close":
-                    return self._send(200, pharmacy_ops.close_cash_register(c, u, int(body["counted_cash"]), body.get("comments", "")))
+                    return self._send(200, pharmacy_ops.close_cash_register(
+                        c, u, body.get("counted_cash"), body.get("comments", ""),
+                        billetage=body.get("billetage"),
+                        declared_om=body.get("declared_om", 0),
+                        declared_momo=body.get("declared_momo", 0),
+                        declared_card=body.get("declared_card", 0),
+                        declared_insurance=body.get("declared_insurance", 0)
+                    ))
                 if method == "GET" and path == "/api/lots/expiring":
                     return self._send(200, pharmacy_ops.list_expiring_lots(c, u, qs.get("days", ["90"])[0]))
                 if method == "POST" and path == "/api/receive/delivery":
                     return self._send(200, pharmacy_ops.receive_supplier_delivery(c, u, body))
                 if method == "GET" and path == "/api/receive/history":
                     return self._send(200, pharmacy_ops.list_goods_receipts(c, u))
+                if method == "GET" and path == "/api/inventory/count_items":
+                    return self._send(200, pharmacy_ops.list_physical_count_items(c, u, qs.get("category", [""])[0]))
+                if method == "POST" and path == "/api/inventory/count_batch":
+                    return self._send(200, pharmacy_ops.submit_inventory_count_batch(c, u, body.get("items", [])))
                 if method == "POST" and path == "/api/inventory/count":
                     return self._send(200, pharmacy_ops.submit_inventory_count(c, u, int(body["lot_id"]), int(body["counted_qty"]), body.get("note", "")))
                 if method == "GET" and path == "/api/approvals":
