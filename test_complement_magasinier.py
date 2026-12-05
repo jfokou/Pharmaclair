@@ -114,13 +114,13 @@ class TestComplementMagasinier(unittest.TestCase):
 
         # Consistency with /api/lots/expiring
         _, exp_90, _ = self._req("GET", "/api/lots/expiring?days=90", headers=m_hdrs)
-        exp_non_expired_90 = [l for l in exp_90 if l["days_left"] >= 0]
+        exp_non_expired_90 = [l for l in exp_90 if 31 <= l["days_left"] <= 90]
         self.assertEqual(ws["expiring_90_count"], len(exp_non_expired_90))
 
         # Demo stock tasks assigned to magasinier
         _, tasks, _ = self._req("GET", "/api/tasks", headers=m_hdrs)
         titles = [t["title"] for t in tasks]
-        self.assertTrue(any("péremption" in t.lower() for t in titles), titles)
+        self.assertTrue(any("expirent" in t.lower() or "péremption" in t.lower() for t in titles), titles)
 
     def test_03_stock_adjustment_requires_owner_approval(self):
         m_hdrs = self._login("magasinier", "stock123")

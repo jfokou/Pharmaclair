@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v11';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v12';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -371,13 +371,42 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('info-modal').style.display = 'flex';
     }
 
+    window.addEventListener('unhandledrejection', (ev) => {
+      if (ev && ev.reason && ev.reason._handledByApi) ev.preventDefault();
+    });
+
     async function api(path, method='GET', body=null) {
       const headers = { 'Content-Type': 'application/json' };
       if (CSRF_TOKEN && method !== 'GET') headers['X-CSRF-Token'] = CSRF_TOKEN;
-      const res = await fetch(path, {
-        method, headers, credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : null
-      });
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      let res;
+      try {
+        res = await fetch(path, {
+          method, headers, credentials: 'same-origin',
+          body: body ? JSON.stringify(body) : null,
+          signal: ctrl.signal
+        });
+      } catch (netErr) {
+        clearTimeout(timer);
+        const msg = netErr.name === 'AbortError'
+          ? 'Délai serveur dépassé (15 s). Veuillez réessayer.'
+          : 'Connexion au serveur perdue — nouvelle tentative possible.';
+        showToast(msg, 'error');
+        const mc = document.getElementById('main-content');
+        if (mc && path !== '/me' && method === 'GET') {
+          mc.innerHTML = `<div class="card" style="text-align:center; padding:2rem;">
+            <div style="font-size:1.1rem; font-weight:700; color:#b91c1c; margin-bottom:0.5rem;">⚠️ ${msg}</div>
+            <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1rem;">Requête : <code>${path}</code></p>
+            <button class="btn btn-primary" onclick="location.reload()">Réessayer</button>
+          </div>`;
+        }
+        const e = new Error(msg);
+        e._handledByApi = true;
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
       if (res.status === 401 || res.status === 403) {
         const err = await res.json().catch(() => ({ error: 'Accès refusé' }));
         const msg = err.error || "Vous n'avez pas accès à cette section.";
@@ -388,13 +417,17 @@ HTML_PAGE = """<!DOCTYPE html>
         } else {
           showToast(msg, 'error');
         }
-        throw new Error(msg);
+        const e = new Error(msg);
+        e._handledByApi = true;
+        throw e;
       }
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
         const msg = err.error || 'Erreur serveur';
         showToast(msg, 'error');
-        throw new Error(msg);
+        const e = new Error(msg);
+        e._handledByApi = true;
+        throw e;
       }
       return await res.json();
     }
@@ -883,7 +916,7 @@ HTML_PAGE = """<!DOCTYPE html>
               <div class="kpi-val">${ws.expiring_30_count ?? 0}</div>
             </div>
             <div class="kpi-card sec" style="cursor:pointer;" onclick="loadExpiringModule('90')">
-              <div class="kpi-label">Lots ≤ 90 jours</div>
+              <div class="kpi-label">À surveiller (31–90 j)</div>
               <div class="kpi-val">${ws.expiring_90_count ?? 0}</div>
             </div>
             <div class="kpi-card ${ws.low_stock_count > 0 ? 'err' : ''}" style="cursor:pointer;" onclick="loadInventoryView('low')">
@@ -1632,6 +1665,9 @@ HTML_PAGE = """<!DOCTYPE html>
       if (CURRENT_USER.role === 'owner') loadTasksModule(); else loadEmployeeWorkspace();
     }
 
+    function trReqType(t) {
+      return { stock_adjustment: 'Ajustement de stock', return_supplier: 'Retour fournisseur', destruction: 'Destruction périmés' }[t] || t;
+    }
     async function loadApprovalsModule() {
       const reqs = await api('/api/approvals');
       const isApprover = ['owner', 'branch_manager'].includes(CURRENT_USER.role);
@@ -1642,10 +1678,10 @@ HTML_PAGE = """<!DOCTYPE html>
           <table><thead><tr><th>Type</th><th>Employé</th><th>Motif</th><th>Statut</th><th>Action</th></tr></thead>
           <tbody>${reqs.map(r=>`
             <tr>
-              <td><b>${r.request_type}</b></td>
+              <td><b>${trReqType(r.request_type)}</b></td>
               <td>${r.requester_name}</td>
               <td>${r.reason}</td>
-              <td><span class="badge ${r.status==='approved'?'badge-success':(r.status==='rejected'?'badge-danger':'badge-warning')}">${trStatus(r.status)}</span></td>
+              <td><span class="badge ${r.status==='approved'?'badge-success':(r.status==='rejected'?'badge-danger':'badge-warning')}">${r.status==='pending'?'En attente':(r.status==='approved'?'Approuvée':(r.status==='rejected'?'Rejetée':trStatus(r.status)))}</span></td>
               <td>${isApprover && r.status==='pending' ? `
                 <button class="btn btn-primary btn-sm" onclick="reviewReq(${r.id}, 'approved')">Approuver</button>
                 <button class="btn btn-danger btn-sm" onclick="reviewReq(${r.id}, 'rejected')">Rejeter</button>
@@ -3357,10 +3393,15 @@ if __name__ == "__main__":
         if p not in ports_to_try:
             ports_to_try.append(p)
 
+    class PharmaClairHTTPServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = 64
+
     active_servers = []
     for p in ports_to_try:
         try:
-            srv = ThreadingHTTPServer(("0.0.0.0", p), handler)
+            srv = PharmaClairHTTPServer(("0.0.0.0", p), handler)
             print(f"🚀 PharmaClair Enterprise SaaS à l'écoute sur http://0.0.0.0:{p}", flush=True)
             active_servers.append(srv)
         except Exception as e:

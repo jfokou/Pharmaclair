@@ -614,6 +614,9 @@ CREATE TABLE IF NOT EXISTS supplier_returns(
 CREATE INDEX IF NOT EXISTS idx_drugs_ph ON drugs(pharmacy_id);
 CREATE INDEX IF NOT EXISTS idx_lots_ph_drug ON lots(pharmacy_id, drug_id);
 CREATE INDEX IF NOT EXISTS idx_sales_ph_ts ON sales(pharmacy_id, ts);
+CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sale_lines_ph_drug ON sale_lines(pharmacy_id, drug_id);
+CREATE INDEX IF NOT EXISTS idx_lots_ph_status_exp ON lots(pharmacy_id, status, expiry_date);
 CREATE INDEX IF NOT EXISTS idx_customers_ph ON customers(pharmacy_id);
 CREATE INDEX IF NOT EXISTS idx_audit_ph ON audit(pharmacy_id, ts);
 """
@@ -757,6 +760,9 @@ def run_migrations(c):
         _add_col_if_missing(c, "expenses", "payment_method", "TEXT DEFAULT 'cash'")
         _add_col_if_missing(c, "expenses", "start_date", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "expenses", "end_date", "TEXT DEFAULT ''")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_sale_lines_sale ON sale_lines(sale_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_sale_lines_ph_drug ON sale_lines(pharmacy_id, drug_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_lots_ph_status_exp ON lots(pharmacy_id, status, expiry_date)")
         _add_col_if_missing(c, "sales", "insurer_billed", "INT DEFAULT 0")
         _add_col_if_missing(c, "sales", "insurer_paid_ref", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "sales", "insurer_paid_date", "TEXT DEFAULT ''")
@@ -785,6 +791,13 @@ def connect(path=":memory:"):
     c = sqlite3.connect(path, isolation_level=None, timeout=15, check_same_thread=False)
     c.row_factory = sqlite3.Row
     with DB_LOCK:
+        c.execute("PRAGMA busy_timeout=5000")
+        if path != ":memory:":
+            try:
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("PRAGMA synchronous=NORMAL")
+            except Exception:
+                pass
         c.executescript(SCHEMA)
         run_migrations(c)
     return c

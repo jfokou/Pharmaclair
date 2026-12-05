@@ -154,23 +154,14 @@ def seed_enterprise_data(c):
                 oid = owner_row["id"]
                 mid = magasinier_row["id"] if magasinier_row else (caissier1_row["id"] if caissier1_row else oid)
                 c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (ph_a_id, b_a1, mid, oid, "Vérifier les produits proches de la péremption", "Contrôler les rayons et confirmer les quantités physiques.", "high", "pending", now()))
-                c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                           (ph_a_id, b_a1, mid, oid, "Réceptionner une livraison fournisseur", "Livraison Laborex attendue ce matin, vérifier les numéros de lot.", "normal", "pending", now()))
-                c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (ph_a_id, b_a1, mid, oid, "Signaler les ruptures de stock", "Faire l'inventaire rapide des produits à stock critique.", "normal", "pending", now()))
                 if caissier1_row:
                     c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                               (ph_a_id, b_a1, caissier1_row["id"], oid, "Vérifier le fond de caisse et les encaissements", "Contrôler le tiroir-caisse et rapprocher les paiements Orange Money / MTN MoMo en fin de journée.", "normal", "pending", now()))
         elif caissier1_row and magasinier_row:
-            # Réassigner les tâches stock démo si elles étaient encore sur caissier1
             c.execute("""
                 UPDATE employee_tasks SET assigned_to=?
-                WHERE pharmacy_id=? AND assigned_to=? AND title IN (
-                    'Vérifier les produits proches de la péremption',
-                    'Réceptionner une livraison fournisseur',
-                    'Signaler les ruptures de stock'
-                )
+                WHERE pharmacy_id=? AND assigned_to=? AND title='Réceptionner une livraison fournisseur'
             """, (magasinier_row["id"], ph_a_id, caissier1_row["id"]))
         if caissier1_row and not c.execute("SELECT id FROM cash_sessions WHERE pharmacy_id=? AND user_id=?", (ph_a_id, caissier1_row["id"])).fetchone():
             c.execute("INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, status, opened_at) VALUES(?,?,?, 50000, 'open', ?)",
@@ -337,7 +328,14 @@ def seed_demo_catalog(c):
                         c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
                                   (ph_a_id, b_a1, did, f"LT-CM-{idx}B", "2028-03", parse_expiry("2028-03").isoformat(), 30, cost))
 
-            # Mise à jour plan SYSCOHADA démo si ancienne valeur 628100 (Gardiennage) présente
+            # Supprimer les tâches manuelles en doublon avec les tâches automatiques magasinier
+            c.execute("""
+                DELETE FROM employee_tasks
+                WHERE pharmacy_id=? AND title IN (
+                    'Vérifier les produits proches de la péremption',
+                    'Signaler les ruptures de stock'
+                )
+            """, (ph_a_id,))
             ph_sysc_row = c.execute("SELECT syscohada_accounts_json FROM pharmacies WHERE id=?", (ph_a_id,)).fetchone()
             if ph_sysc_row and ph_sysc_row["syscohada_accounts_json"]:
                 try:

@@ -1501,7 +1501,7 @@ def employee_workspace_summary(c, u):
         all_lots = list_expiring_lots(c, u, days_filter="3650")
         expired_count = sum(1 for l in all_lots if l["days_left"] < 0)
         expiring_30_count = sum(1 for l in all_lots if 0 <= l["days_left"] <= 30)
-        expiring_90_count = sum(1 for l in all_lots if 0 <= l["days_left"] <= 90)
+        expiring_90_count = sum(1 for l in all_lots if 31 <= l["days_left"] <= 90)
         expiring_count = sum(1 for l in all_lots if l["days_left"] <= int(warn_d))
 
         low_stock_count = c.execute("""
@@ -2565,33 +2565,63 @@ def submit_stock_adjustment_request(c, u, lot_id, qty_delta, reason_code, note="
     )
     return {"request_id": rid, "status": "pending"}
 
+_PO_SUGG_CACHE = {}
+
 def suggest_purchase_orders(c, u):
     if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
         need_pharmacy(c, u, "purchase_orders")
     ph = u["pharmacy_id"]
+    br = u.get("branch_id")
     today = dt.datetime.now(TZ).date()
+    today_iso = today.isoformat()
     since_30 = (today - dt.timedelta(days=30)).isoformat()
+    cache_key = (ph, br, today_iso)
+    import time as _time
+    cached = _PO_SUGG_CACHE.get(cache_key)
+    if cached and (_time.monotonic() - cached[0]) < 30.0:
+        return cached[1]
     with DB_LOCK:
-        drugs = c.execute("SELECT * FROM drugs WHERE pharmacy_id=? AND (active IS NULL OR active=1) ORDER BY name", (ph,)).fetchall()
-        suggestions = []
-        for d in drugs:
-            sellable_lots = _sellable_lots(c, ph, d["id"], u.get("branch_id"))
-            sellable = sum(l["qty"] for l in sellable_lots)
-            sold_30 = c.execute("""
-                SELECT COALESCE(SUM(sl.qty),0) FROM sale_lines sl
-                JOIN sales s ON s.id=sl.sale_id AND s.pharmacy_id=sl.pharmacy_id
-                WHERE sl.pharmacy_id=? AND sl.drug_id=? AND s.ts>=?
-            """, (ph, d["id"], since_30)).fetchone()[0]
-            min_s = d["min_stock"] or 10
-            target_qty = max(min_s * 2, sold_30)
-            suggested = max(0, target_qty - sellable)
-            if sellable <= min_s or suggested > 0:
-                suggestions.append({
-                    "drug_id": d["id"], "ref": d["ref"], "name": d["name"],
-                    "sellable": sellable, "min_stock": min_s, "sold_30d": sold_30,
-                    "suggested_qty": max(suggested, min_s), "unit_cost": d["purchase_price"] or int((d["price"] or 0) * 0.7)
-                })
-        return suggestions
+        drugs = c.execute(
+            "SELECT id, ref, name, min_stock, purchase_price, price FROM drugs WHERE pharmacy_id=? AND (active IS NULL OR active=1) ORDER BY name",
+            (ph,)
+        ).fetchall()
+        if br is not None:
+            lot_rows = c.execute(
+                "SELECT drug_id, COALESCE(SUM(qty),0) as sellable FROM lots WHERE pharmacy_id=? AND branch_id=? AND status='ok' AND qty>0 AND expiry_date>=? GROUP BY drug_id",
+                (ph, br, today_iso)
+            ).fetchall()
+        else:
+            lot_rows = c.execute(
+                "SELECT drug_id, COALESCE(SUM(qty),0) as sellable FROM lots WHERE pharmacy_id=? AND status='ok' AND qty>0 AND expiry_date>=? GROUP BY drug_id",
+                (ph, today_iso)
+            ).fetchall()
+        sellable_map = {r["drug_id"]: int(r["sellable"] or 0) for r in lot_rows}
+
+        sold_rows = c.execute("""
+            SELECT sl.drug_id, COALESCE(SUM(sl.qty),0) as sold_30
+            FROM sale_lines sl
+            JOIN sales s ON s.id=sl.sale_id
+            WHERE sl.pharmacy_id=? AND s.pharmacy_id=? AND s.ts>=?
+            GROUP BY sl.drug_id
+        """, (ph, ph, since_30)).fetchall()
+        sold_map = {r["drug_id"]: int(r["sold_30"] or 0) for r in sold_rows}
+
+    suggestions = []
+    for d in drugs:
+        did = d["id"]
+        sellable = sellable_map.get(did, 0)
+        sold_30 = sold_map.get(did, 0)
+        min_s = d["min_stock"] or 10
+        target_qty = max(min_s * 2, sold_30)
+        suggested = max(0, target_qty - sellable)
+        if sellable <= min_s or suggested > 0:
+            suggestions.append({
+                "drug_id": did, "ref": d["ref"], "name": d["name"],
+                "sellable": sellable, "min_stock": min_s, "sold_30d": sold_30,
+                "suggested_qty": max(suggested, min_s), "unit_cost": d["purchase_price"] or int((d["price"] or 0) * 0.7)
+            })
+    _PO_SUGG_CACHE[cache_key] = (_time.monotonic(), suggestions)
+    return suggestions
 
 def create_purchase_order_by_name(c, u, supplier_name, items, notes=""):
     if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
@@ -2618,6 +2648,7 @@ def create_purchase_order_by_name(c, u, supplier_name, items, notes=""):
                 VALUES(?,?,?,?,?)
             """, (po_id, ph, int(it["drug_id"]), int(it["qty"]), int(it.get("unit_cost", 0))))
     audit_pharmacy(c, u, "po_create", {"po_id": po_id, "po_no": po_no, "supplier": sup_name, "total": total_amt})
+    _PO_SUGG_CACHE.clear()
     return {"po_id": po_id, "po_no": po_no, "total_amount": total_amt}
 
 def list_purchase_orders(c, u):
@@ -2630,16 +2661,22 @@ def list_purchase_orders(c, u):
             FROM purchase_orders po LEFT JOIN suppliers s ON s.id=po.supplier_id
             WHERE po.pharmacy_id=? ORDER BY po.id DESC LIMIT 40
         """, (ph,)).fetchall()
+        po_ids = [po["id"] for po in pos]
+        lines_by_po = {}
+        if po_ids:
+            ph_q = ",".join("?" for _ in po_ids)
+            all_lines = c.execute(f"""
+                SELECT pol.*, dr.name as drug_name, dr.ref as drug_ref
+                FROM purchase_order_lines pol JOIN drugs dr ON dr.id=pol.drug_id
+                WHERE pol.pharmacy_id=? AND pol.po_id IN ({ph_q})
+            """, (ph, *po_ids)).fetchall()
+            for x in all_lines:
+                lines_by_po.setdefault(x["po_id"], []).append(dict(x))
         out = []
         for po in pos:
             d = dict(po)
             _, _, d["ts_fr"] = format_ts_details(po["ts"])
-            lines = c.execute("""
-                SELECT pol.*, dr.name as drug_name, dr.ref as drug_ref
-                FROM purchase_order_lines pol JOIN drugs dr ON dr.id=pol.drug_id
-                WHERE pol.po_id=? AND pol.pharmacy_id=?
-            """, (po["id"], ph)).fetchall()
-            d["lines"] = [dict(x) for x in lines]
+            d["lines"] = lines_by_po.get(po["id"], [])
             out.append(d)
         return out
 
