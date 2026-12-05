@@ -337,76 +337,140 @@ def seed_demo_catalog(c):
                         c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
                                   (ph_a_id, b_a1, did, f"LT-CM-{idx}B", "2028-03", parse_expiry("2028-03").isoformat(), 30, cost))
 
-            # 3 mois d'historique de ventes démo + ventes du jour + TVA taxable + charges + réceptions
-            today_d = dt.datetime.now(TZ).date()
-            has_today_vat = c.execute(
-                "SELECT COUNT(*) FROM sales WHERE pharmacy_id=? AND substr(ts,1,10)=? AND vat_amount>0",
-                (ph_a_id, today_d.isoformat())
+            # 3 mois d'historique de ventes réalistes (Douala : ~90 ventes/jour, CA mensuel ~12-18M FCFA, résultat net positif)
+            now_dt = dt.datetime.now(TZ)
+            today_d = now_dt.date()
+            cur_month_sales = c.execute(
+                "SELECT COUNT(*) FROM sales WHERE pharmacy_id=? AND substr(ts,1,7)=?",
+                (ph_a_id, today_d.strftime("%Y-%m"))
             ).fetchone()[0]
-            if c.execute("SELECT COUNT(*) FROM sales WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 10 or has_today_vat == 0:
-                # Nettoyer d'anciennes ventes démo synthétiques pour régénérer un jeu cohérent
+            if cur_month_sales < 100:
                 c.execute("DELETE FROM sale_lines WHERE pharmacy_id=? AND sale_id IN (SELECT id FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%')", (ph_a_id, ph_a_id))
                 c.execute("DELETE FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%'", (ph_a_id,))
-                exempt_drugs = c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND (vat_regime IS NULL OR vat_regime='exempt') LIMIT 15", (ph_a_id,)).fetchall()
-                tax_drugs = c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND vat_regime='taxable' LIMIT 10", (ph_a_id,)).fetchall()
-                free_drugs = list(exempt_drugs) + list(tax_drugs)
-                cust_ids = [r["id"] for r in c.execute("SELECT id FROM customers WHERE pharmacy_id=? LIMIT 8", (ph_a_id,)).fetchall()]
+                exempt_drugs = list(c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND (vat_regime IS NULL OR vat_regime='exempt')", (ph_a_id,)).fetchall())
+                tax_drugs = list(c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND vat_regime='taxable'", (ph_a_id,)).fetchall())
+                all_free = exempt_drugs + tax_drugs
+                cust_ids = [r["id"] for r in c.execute("SELECT id FROM customers WHERE pharmacy_id=?", (ph_a_id,)).fetchall()]
                 cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
-                methods = ["cash", "orange_money", "mtn_momo", "card", "cash"]
-                hours = ["08:20:00", "09:45:00", "11:15:00", "13:30:00", "15:50:00", "17:40:00", "19:25:00", "20:35:00"]
-                for s_idx in range(1, 43):
-                    days_ago = 0 if s_idx >= 39 else ((s_idx * 2) % 75) + 1
-                    hh = hours[s_idx % len(hours)]
-                    s_date = (today_d - dt.timedelta(days=days_ago)).isoformat() + f"T{hh}+01:00"
-                    dr = tax_drugs[s_idx % len(tax_drugs)] if (tax_drugs and s_idx % 3 == 0) else free_drugs[s_idx % len(free_drugs)]
-                    qty = (s_idx % 3) + 1
-                    tot = dr["price"] * qty
-                    vreg = dr["vat_regime"] or "exempt"
-                    vat_amt = int(round(tot * 19.25 / 119.25)) if vreg == "taxable" else 0
-                    is_tp = (s_idx % 6 == 0 and bool(ins_rows))
-                    meth = "tiers_payant" if is_tp else methods[s_idx % len(methods)]
-                    ins_id = ins_rows[s_idx % len(ins_rows)]["id"] if is_tp else None
-                    ins_part = int(round(tot * 0.8)) if is_tp else 0
-                    pat_part = tot - ins_part
-                    lot_row = c.execute("SELECT id FROM lots WHERE pharmacy_id=? AND drug_id=? LIMIT 1", (ph_a_id, dr["id"])).fetchone()
-                    lot_id_val = lot_row["id"] if lot_row else 1
-                    sid_sale = c.execute("""
-                        INSERT INTO sales(pharmacy_id, branch_id, receipt_no, idem, total, total_cost, method, paid, change, user_id, customer_id, insurer_id, insurer_part, patient_part, vat_amount, ts)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """, (ph_a_id, b_a1, f"FAC-DEMO-{s_idx:04d}", f"DEMO-SALE-{s_idx}", tot, (dr["purchase_price"] or 0) * qty,
-                          meth, pat_part, 0, cid_user, cust_ids[s_idx % len(cust_ids)] if cust_ids else None, ins_id, ins_part, pat_part, vat_amt, s_date)).lastrowid
-                    c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, vat_regime, label) VALUES(?,?,?,?,?,?,?,?,?)",
-                              (sid_sale, ph_a_id, dr["id"], lot_id_val, qty, dr["price"], dr["purchase_price"] or 0, vreg, dr["name"]))
+                lot_map = {}
+                for lr in c.execute("SELECT drug_id, id FROM lots WHERE pharmacy_id=?", (ph_a_id,)).fetchall():
+                    lot_map.setdefault(lr["drug_id"], lr["id"])
 
+                # Répartition : 55% cash, 15% OM, 12% MoMo, 12% tiers_payant, 6% card (sur 100 slots)
+                method_pool = (
+                    ["cash"] * 55 + ["orange_money"] * 15 + ["mtn_momo"] * 12 + ["tiers_payant"] * 12 + ["card"] * 6
+                )
+                sale_seq = 0
+                cur_hour_max = max(8, min(21, now_dt.hour))
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    for days_ago in range(60, -1, -1):
+                        s_day = today_d - dt.timedelta(days=days_ago)
+                        n_day = 28 if days_ago == 0 else 88
+                        for j in range(n_day):
+                            sale_seq += 1
+                            if days_ago == 0:
+                                hh = 8 + (j * (cur_hour_max - 8 + 1)) // n_day
+                            else:
+                                hh = 8 + (j * 13) // n_day
+                            mm = (j * 17 + days_ago * 7) % 60
+                            s_ts = f"{s_day.isoformat()}T{hh:02d}:{mm:02d}:00+01:00"
+
+                            n_lines = 1 + (sale_seq % 3)
+                            tot, tot_cost, vat_amt = 0, 0, 0
+                            line_buf = []
+                            for li in range(n_lines):
+                                idx_d = (sale_seq * 7 + li * 13) % len(all_free)
+                                dr = tax_drugs[(sale_seq + li) % len(tax_drugs)] if (tax_drugs and (sale_seq + li) % 5 == 0) else all_free[idx_d]
+                                qty = 1 + ((sale_seq + li) % 2)
+                                l_tot = dr["price"] * qty
+                                ucost = dr["purchase_price"] or int(dr["price"] * 0.7)
+                                vreg = dr["vat_regime"] or "exempt"
+                                if vreg == "taxable":
+                                    vat_amt += int(round(l_tot * 19.25 / 119.25))
+                                tot += l_tot
+                                tot_cost += ucost * qty
+                                line_buf.append((dr["id"], lot_map.get(dr["id"], 1), qty, dr["price"], ucost, vreg, dr["name"]))
+
+                            meth = method_pool[sale_seq % len(method_pool)]
+                            is_tp = (meth == "tiers_payant" and bool(ins_rows))
+                            if not is_tp and meth == "tiers_payant":
+                                meth = "cash"
+                            ins_id = ins_rows[sale_seq % len(ins_rows)]["id"] if is_tp else None
+                            ins_part = int(round(tot * 0.8)) if is_tp else 0
+                            pat_part = tot - ins_part
+                            ins_paid = 1 if (is_tp and days_ago > 15) else 0
+                            ins_billed = 1 if (is_tp and (ins_paid or days_ago > 7)) else 0
+                            ins_ref = f"VIR-{s_day.strftime('%m%d')}-{sale_seq}" if ins_paid else ""
+                            ins_pdate = (s_day + dt.timedelta(days=10)).isoformat() if ins_paid else ""
+
+                            sid_sale = c.execute("""
+                                INSERT INTO sales(pharmacy_id, branch_id, receipt_no, idem, total, total_cost, method, paid, change,
+                                                  user_id, customer_id, insurer_id, insurer_part, patient_part,
+                                                  insurer_billed, insurer_paid, insurer_paid_ref, insurer_paid_date, vat_amount, ts)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            """, (ph_a_id, b_a1, f"FAC-DEMO-{sale_seq:04d}", f"DEMO-SALE-{sale_seq}", tot, tot_cost,
+                                  meth, pat_part, 0, cid_user, cust_ids[sale_seq % len(cust_ids)] if cust_ids else None,
+                                  ins_id, ins_part, pat_part, ins_billed, ins_paid, ins_ref, ins_pdate, vat_amt, s_ts)).lastrowid
+                            for d_id, l_id, q_l, pr_l, uc_l, vr_l, nm_l in line_buf:
+                                c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, vat_regime, label) VALUES(?,?,?,?,?,?,?,?,?)",
+                                          (sid_sale, ph_a_id, d_id, l_id, q_l, pr_l, uc_l, vr_l, nm_l))
+                    c.execute("COMMIT")
+                except Exception:
+                    c.execute("ROLLBACK")
+                    raise
+
+            # Charges mensuelles avec libellés exacts de la liste
+            c.execute("UPDATE expenses SET category='Électricité / ENEO' WHERE pharmacy_id=? AND category='ENEO / Électricité'", (ph_a_id,))
+            c.execute("UPDATE expenses SET category='Carburant groupe' WHERE pharmacy_id=? AND category='Groupe électrogène'", (ph_a_id,))
             if c.execute("SELECT COUNT(*) FROM expenses WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 4:
                 uid_exp = owner_row["id"] if owner_row else 1
                 demo_exps = [
                     (450000, "Loyer", "Loyer mensuel officine Akwa", "mensuelle"),
                     (850000, "Salaires", "Salaires équipe officinale", "mensuelle"),
-                    (85000, "ENEO / Électricité", "Facture électricité ENEO", "mensuelle"),
-                    (45000, "Groupe électrogène", "Carburant et entretien groupe", "mensuelle"),
+                    (85000, "Électricité / ENEO", "Facture électricité ENEO", "mensuelle"),
+                    (45000, "Carburant groupe", "Carburant et entretien groupe", "mensuelle"),
                 ]
                 for amt, cat, desc, freq in demo_exps:
                     c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, ts) VALUES(?,?,?,?,?,?,?,?)",
                               (ph_a_id, b_a1, uid_exp, amt, cat, desc, freq, now()))
 
-            if not c.execute("SELECT id FROM goods_receipts WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
-                cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
-                # Réceptions Laborex & UbiPharm (dont 1 avec écart de prix)
-                c.execute("""
-                    INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
-                    VALUES(?, ?, 'Laborex Cameroun', 'BL-LAB-2026-01', 'FA-LAB-01', 145000, 'accepted', ?, '[]', ?)
-                """, (ph_a_id, b_a1, magasinier_row["id"] if magasinier_row else cid_user, now()))
-                c.execute("""
-                    INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
-                    VALUES(?, ?, 'UbiPharm Cameroun', 'BL-UBI-2026-02', 'FA-UBI-02', 92500, 'accepted', ?, ?, ?)
-                """, (ph_a_id, b_a1, magasinier_row["id"] if magasinier_row else cid_user, _json.dumps([{"drug_name": "Doliprane 1000mg", "price_diff": 120}]), now()))
+            # Réceptions hebdomadaires cohérentes avec le volume des ventes
+            if c.execute("SELECT COUNT(*) FROM goods_receipts WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 4:
+                uid_rec = magasinier_row["id"] if magasinier_row else (owner_row["id"] if owner_row else 1)
+                rec_defs = [
+                    ("Laborex Cameroun", "BL-LAB-2026-01", "FA-LAB-01", 2450000, 45),
+                    ("UbiPharm Cameroun", "BL-UBI-2026-02", "FA-UBI-02", 1890000, 32),
+                    ("CENAME", "BL-CEN-2026-03", "FA-CEN-03", 1250000, 20),
+                    ("Laborex Cameroun", "BL-LAB-2026-04", "FA-LAB-04", 2780000, 12),
+                    ("UbiPharm Cameroun", "BL-UBI-2026-05", "FA-UBI-05", 1950000, 4),
+                ]
+                for sup_n, bl_n, inv_n, tot_r, d_ago in rec_defs:
+                    r_ts = (today_d - dt.timedelta(days=d_ago)).isoformat() + "T10:15:00+01:00"
+                    c.execute("""
+                        INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
+                        VALUES(?,?,?,?,?,?, 'accepted', ?, '[]', ?)
+                    """, (ph_a_id, b_a1, sup_n, bl_n, inv_n, tot_r, uid_rec, r_ts))
 
-                # 1 écart de caisse historique + 1 demande d'ajustement en attente
-                c.execute("""
-                    INSERT INTO cash_closings(pharmacy_id, branch_id, user_id, date_str, initial_cash, counted_cash, theoretical_cash, diff_cash, total_om, total_card, total_day, ts)
-                    VALUES(?,?,?,?, 50000, 73500, 75000, -1500, 12000, 0, 37000, ?)
-                """, (ph_a_id, b_a1, cid_user, (today_d - dt.timedelta(days=1)).isoformat(), now()))
+            # Clôtures de caisse historiques cohérentes (même source cash_sessions) dont 1 avec écart -1 500 FCFA ce mois
+            closed_cnt = c.execute("SELECT COUNT(*) FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,)).fetchone()[0]
+            if closed_cnt < 3:
+                cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
+                closings_defs = [
+                    (5, 50000, 285000, 285000, 0, 62000, 48000, 22000, 35000, "RAS — Journée conforme"),
+                    (3, 50000, 312000, 312000, 0, 74000, 51000, 18000, 41000, "RAS — Caisse équilibrée"),
+                    (1, 50000, 298500, 300000, -1500, 68000, 45000, 24000, 38000, "Erreur de rendu monnaie tranche 500 FCFA"),
+                ]
+                for d_ago, op_b, cnt_c, exp_c, diff_c, d_om, d_momo, d_card, d_tp, comm in closings_defs:
+                    c_day = (today_d - dt.timedelta(days=d_ago)).isoformat()
+                    c.execute("""
+                        INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, counted_cash, expected_cash, diff_cash,
+                                                  declared_om, declared_momo, declared_card, declared_insurance, status, comments, opened_at, closed_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?, 'closed', ?, ?, ?)
+                    """, (ph_a_id, b_a1, cid_user, op_b, cnt_c, exp_c, diff_c, d_om, d_momo, d_card, d_tp, comm,
+                          f"{c_day}T08:00:00+01:00", f"{c_day}T21:05:00+01:00"))
+
+            if not c.execute("SELECT id FROM approval_requests WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
                 first_lot = c.execute("SELECT id FROM lots WHERE pharmacy_id=? LIMIT 1", (ph_a_id,)).fetchone()
                 if first_lot and magasinier_row:
                     c.execute("""

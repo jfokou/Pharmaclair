@@ -572,23 +572,25 @@ METHOD_LABELS_FR = {
     "mtn_momo": "MTN MoMo", "card": "Carte bancaire", "tiers_payant": "Tiers payant"
 }
 
-def sales_list(c, u):
+def sales_list(c, u, limit=200, offset=0):
     if u.get("role") not in ("owner", "branch_manager", "accountant", "auditor"):
         need_pharmacy(c, u, "own_sales")
     ph = u["pharmacy_id"]
+    lim = max(1, min(1000, int(limit or 200)))
+    off = max(0, int(offset or 0))
     with DB_LOCK:
         if u["role"] in ("owner", "branch_manager", "accountant", "auditor"):
             rows = c.execute("""
                 SELECT s.*, u.username as cashier_name
                 FROM sales s JOIN users u ON u.id=s.user_id
-                WHERE s.pharmacy_id=? ORDER BY s.ts DESC, s.id DESC LIMIT 200
-            """, (ph,)).fetchall()
+                WHERE s.pharmacy_id=? ORDER BY s.ts DESC, s.id DESC LIMIT ? OFFSET ?
+            """, (ph, lim, off)).fetchall()
         else:
             rows = c.execute("""
                 SELECT s.*, u.username as cashier_name
                 FROM sales s JOIN users u ON u.id=s.user_id
-                WHERE s.pharmacy_id=? AND s.user_id=? ORDER BY s.ts DESC, s.id DESC LIMIT 100
-            """, (ph, u["id"])).fetchall()
+                WHERE s.pharmacy_id=? AND s.user_id=? ORDER BY s.ts DESC, s.id DESC LIMIT ? OFFSET ?
+            """, (ph, u["id"], lim, off)).fetchall()
         results = []
         for r in rows:
             d_str, t_str, full_ts = format_ts_details(r["ts"])
@@ -1101,7 +1103,7 @@ def get_audit_logs_and_anomalies(c, u, date_filter="", user_filter="", action_fi
         reprints = c.execute("SELECT COUNT(*) FROM audit WHERE pharmacy_id=? AND action='receipt_reprint'", (ph,)).fetchone()[0]
         if reprints >= 3:
             anomalies.append({"type": "Réimpressions fréquentes", "severity": "medium", "detail": f"{reprints} réimpression(s) de tickets détectée(s)."})
-        discrepancies = c.execute("SELECT COUNT(*) FROM cash_closings WHERE pharmacy_id=? AND diff_cash != 0", (ph,)).fetchone()[0]
+        discrepancies = c.execute("SELECT COUNT(*) FROM cash_sessions WHERE pharmacy_id=? AND status='closed' AND diff_cash != 0", (ph,)).fetchone()[0]
         if discrepancies > 0:
             anomalies.append({"type": "Écarts de caisse", "severity": "high", "detail": f"{discrepancies} clôture(s) avec écart de caisse."})
         psycho_cnt = c.execute("SELECT COUNT(*) FROM psychotropic_register WHERE pharmacy_id=?", (ph,)).fetchone()[0]
@@ -1143,17 +1145,44 @@ def list_employee_logins(c, u):
 
 # --- PARAMÈTRES, ABONNEMENT SASPAY & SUPPORT CLIENT ---
 
+DEFAULT_SYSCOHADA = {
+    "cash": "571100",
+    "card": "521100",
+    "orange_money": "585100",
+    "mtn_momo": "585200",
+    "Loyer": "622200",
+    "Salaires": "661100",
+    "Électricité / ENEO": "605200",
+    "Carburant groupe": "605300",
+    "Gardiennage": "628100",
+    "Internet": "628300",
+    "Abonnement logiciel": "634300",
+    "Impôts & taxes": "640000",
+    "Autres": "658000"
+}
+
+def _get_syscohada_map(c, ph):
+    row = c.execute("SELECT syscohada_accounts_json FROM pharmacies WHERE id=?", (ph,)).fetchone()
+    cfg = dict(DEFAULT_SYSCOHADA)
+    if row and row["syscohada_accounts_json"]:
+        try:
+            cfg.update(json.loads(row["syscohada_accounts_json"]))
+        except Exception:
+            pass
+    return cfg
+
 def get_pharmacy_settings(c, u):
     if not u or not u.get("pharmacy_id"):
         raise Denied("Accès réservé aux membres de l'officine.")
     with DB_LOCK:
         p = c.execute("SELECT * FROM pharmacies WHERE id=?", (u["pharmacy_id"],)).fetchone()
         res = dict(p) if p else {}
+        res["syscohada_accounts"] = _get_syscohada_map(c, u["pharmacy_id"])
         if u["role"] != "owner":
             safe_keys = {
                 "id", "name", "address", "city", "phone", "footer", "currency",
                 "receipt_format", "allow_cashier_receive", "branches_enabled",
-                "cash_discrepancy_threshold", "block_unclosed_register"
+                "cash_discrepancy_threshold", "block_unclosed_register", "syscohada_accounts"
             }
             return {k: res[k] for k in safe_keys if k in res}
         return res
@@ -1167,8 +1196,11 @@ def update_pharmacy_settings(c, u, data):
             "currency", "receipt_format", "saspay_client_id", "saspay_secret", "saspay_mode",
             "allow_cashier_receive", "branches_enabled", "vat_rate", "expiry_crit_days",
             "expiry_warn_days", "owner_name", "ordre_no", "opening_auth", "whatsapp", "opening_hours",
-            "cash_discrepancy_threshold", "block_unclosed_register", "cashier_inactivity_mins"
+            "cash_discrepancy_threshold", "block_unclosed_register", "cashier_inactivity_mins",
+            "syscohada_accounts_json"
         ]
+        if "syscohada_accounts" in data and isinstance(data["syscohada_accounts"], dict):
+            data["syscohada_accounts_json"] = json.dumps(data["syscohada_accounts"])
         updates, vals = [], []
         for f in fields:
             if f in data:
@@ -1482,7 +1514,7 @@ def get_my_cash_register(c, u):
     ph = u["pharmacy_id"]
     today = dt.datetime.now(TZ).date()
     with DB_LOCK:
-        sess = c.execute("SELECT * FROM cash_sessions WHERE pharmacy_id=? AND user_id=? ORDER BY id DESC LIMIT 1", (ph, u["id"])).fetchone()
+        sess = c.execute("SELECT * FROM cash_sessions WHERE pharmacy_id=? AND user_id=? ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, id DESC LIMIT 1", (ph, u["id"])).fetchone()
         if not sess:
             return {"session": None, "blind_mode": True}
         sess_d = dict(sess)
@@ -2236,8 +2268,8 @@ def get_accountant_dashboard(c, u):
         recv_total = sum(r["insurer_part"] for r in unpaid_recv)
         diff_month = c.execute("""
             SELECT COALESCE(SUM(ABS(diff_cash)),0) as abs_diff, COUNT(*) as cnt
-            FROM cash_closings WHERE pharmacy_id=? AND diff_cash != 0 AND date_str LIKE ?
-        """, (ph, m_prefix + "%")).fetchone()
+            FROM cash_sessions WHERE pharmacy_id=? AND status='closed' AND diff_cash != 0 AND substr(closed_at,1,7)=?
+        """, (ph, m_prefix)).fetchone()
     return {
         "month_revenue": pnl_m["total_revenue"],
         "prev_month_revenue": pnl_prev["total_revenue"],
@@ -2263,7 +2295,12 @@ def export_syscohada_csv(c, u, start_date=None, end_date=None):
     w = csv.writer(out, delimiter=";")
     w.writerow(["Date", "Journal", "Compte", "Libelle", "Debit", "Credit"])
     with DB_LOCK:
-        sales = c.execute("SELECT receipt_no, total, vat_amount, method, insurer_part, patient_part, ts FROM sales WHERE pharmacy_id=? ORDER BY ts ASC", (ph,)).fetchall()
+        acct_map = _get_syscohada_map(c, ph)
+        sales = c.execute("""
+            SELECT receipt_no, total, vat_amount, method, insurer_part, patient_part,
+                   insurer_paid, insurer_paid_date, insurer_paid_ref, ts
+            FROM sales WHERE pharmacy_id=? ORDER BY ts ASC
+        """, (ph,)).fetchall()
         for s in sales:
             d = (s["ts"] or "")[:10]
             if start_date and d < start_date: continue
@@ -2274,13 +2311,19 @@ def export_syscohada_csv(c, u, start_date=None, end_date=None):
             ins_p = int(s["insurer_part"] or 0)
             pat_p = tot - ins_p
             if pat_p > 0:
-                acct_pat = "571100" if s["method"] == "cash" else "521100"
+                m_key = "orange_money" if s["method"] in ("om", "orange_money") else s["method"]
+                acct_pat = acct_map.get(m_key, acct_map.get("cash", "571100"))
                 w.writerow([d, "VT", acct_pat, f"Vente {s['receipt_no']} (Part patient)", pat_p, 0])
             if ins_p > 0:
                 w.writerow([d, "VT", "411100", f"Créance tiers payant {s['receipt_no']}", ins_p, 0])
             w.writerow([d, "VT", "701100", f"Ventes marchandises {s['receipt_no']}", 0, ht])
             if vat > 0:
                 w.writerow([d, "VT", "443100", f"TVA collectée {s['receipt_no']}", 0, vat])
+            if ins_p > 0 and s["insurer_paid"]:
+                p_date = (s["insurer_paid_date"] or d)[:10]
+                p_ref = s["insurer_paid_ref"] or s["receipt_no"]
+                w.writerow([p_date, "BQ", acct_map.get("card", "521100"), f"Règlement assurance {p_ref}", ins_p, 0])
+                w.writerow([p_date, "BQ", "411100", f"Apurement créance {s['receipt_no']}", 0, ins_p])
 
         recs = c.execute("SELECT supplier_name, bl_number, total_amount, created_at FROM goods_receipts WHERE pharmacy_id=? AND status='accepted'", (ph,)).fetchall()
         for r in recs:
@@ -2290,20 +2333,51 @@ def export_syscohada_csv(c, u, start_date=None, end_date=None):
                 w.writerow([d, "AC", "601100", f"Achat {r['supplier_name']} BL {r['bl_number']}", amt, 0])
                 w.writerow([d, "AC", "401100", f"Fournisseur {r['supplier_name']} BL {r['bl_number']}", 0, amt])
 
-        exps = c.execute("SELECT category, description, amount, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
+        exps = c.execute("SELECT category, description, amount, payment_method, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
+        exp_aliases = {
+            "loyer": "Loyer", "salaires": "Salaires", "eneo": "Électricité / ENEO",
+            "carburant": "Carburant groupe", "gardiennage": "Gardiennage", "internet": "Internet",
+            "logiciel": "Abonnement logiciel", "impots": "Impôts & taxes", "autres": "Autres"
+        }
         for e in exps:
             d = (e["ts"] or "")[:10]
             amt = int(e["amount"] or 0)
-            w.writerow([d, "CA", "620000", f"Charge {e['category']} - {e['description']}", amt, 0])
-            w.writerow([d, "CA", "571100", f"Règlement charge {e['category']}", 0, amt])
+            cat_key = exp_aliases.get((e["category"] or "").lower(), e["category"] or "Autres")
+            exp_acct = acct_map.get(cat_key, acct_map.get("Autres", "658000"))
+            pay_acct = acct_map.get("card", "521100") if (e["payment_method"] or "cash") != "cash" else acct_map.get("cash", "571100")
+            w.writerow([d, "CA", exp_acct, f"Charge {cat_key} - {e['description']}", amt, 0])
+            w.writerow([d, "CA", pay_acct, f"Règlement charge {cat_key}", 0, amt])
     return out.getvalue()
 
-def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, end_date=None):
+def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, end_date=None, method_filter="", cashier_filter=""):
     if u.get("role") not in ("owner", "accountant", "auditor"):
         need_pharmacy(c, u, "exports")
+    ph = u["pharmacy_id"]
     out = io.StringIO()
     w = csv.writer(out, delimiter=";")
-    if kind == "pnl":
+    if kind == "sales":
+        w.writerow(["Ticket", "Date", "Caissier", "Mode", "Client", "Total", "Part assureur", "Part patient", "TVA (FCFA)"])
+        with DB_LOCK:
+            rows = c.execute("""
+                SELECT s.*, u.username as cashier_name, COALESCE(c.name, '-') as customer_name
+                FROM sales s
+                JOIN users u ON u.id=s.user_id
+                LEFT JOIN customers c ON c.id=s.customer_id
+                WHERE s.pharmacy_id=?
+                ORDER BY s.ts DESC, s.id DESC
+            """, (ph,)).fetchall()
+        for r in rows:
+            d_iso = (r["ts"] or "")[:10]
+            if start_date and d_iso < start_date: continue
+            if end_date and d_iso > end_date: continue
+            ml = "Tiers payant" if (r["insurer_part"] or 0) > 0 and r["method"] == "tiers_payant" else METHOD_LABELS_FR.get(r["method"], r["method"] or "-")
+            if method_filter and ml != method_filter and r["method"] != method_filter: continue
+            if cashier_filter and r["cashier_name"] != cashier_filter: continue
+            _, _, ts_fr = format_ts_details(r["ts"])
+            ins_p = int(r["insurer_part"] or 0)
+            pat_p = int(r["total"] or 0) - ins_p
+            w.writerow([r["receipt_no"], ts_fr, r["cashier_name"], ml, r["customer_name"], r["total"], ins_p, pat_p, r["vat_amount"] or 0])
+    elif kind == "pnl":
         p = get_finance_pnl(c, u, period, start_date, end_date)
         w.writerow(["Rubrique", "Montant (FCFA)"])
         w.writerow(["Période", f"{p['start_date']} au {p['end_date']}"])
@@ -2318,11 +2392,13 @@ def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, en
     elif kind == "expenses":
         w.writerow(["Date", "Catégorie", "Description", "Fréquence", "Montant (FCFA)"])
         for e in list_expenses(c, u):
-            w.writerow([e["date_fr"], e["category"], e["description"], e["frequency"], e["amount"]])
+            freq_lbl = "Mensuelle" if (e.get("frequency") or "").lower() == "mensuelle" else "Ponctuelle"
+            w.writerow([e["date_fr"], e["category"], e["description"], freq_lbl, e["amount"]])
     elif kind == "purchases":
+        st_fr = {"accepted": "Validée", "draft": "Brouillon", "partial": "Partielle"}
         w.writerow(["Date", "Fournisseur", "N° BL", "N° Facture", "Statut", "Montant (FCFA)"])
         for g in list_goods_receipts(c, u):
-            w.writerow([g["ts_fr"], g["supplier_name"], g["bl_number"], g.get("invoice_number", ""), g["status"], g.get("total_amount", 0)])
+            w.writerow([g["ts_fr"], g["supplier_name"], g["bl_number"], g.get("invoice_number", ""), st_fr.get(g["status"], g["status"]), g.get("total_amount", 0)])
     elif kind == "receivables":
         w.writerow(["Date", "Ticket", "Organisme", "Ancienneté (j)", "Statut", "Réf paiement", "Montant (FCFA)"])
         for r in list_insurance_receivables(c, u):

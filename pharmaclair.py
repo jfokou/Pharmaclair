@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v8';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v9';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -2136,15 +2136,17 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     let SALES_CACHE = [];
-    async function loadSalesView() {
-      SALES_CACHE = await api('/sales');
+    let SALES_OFFSET = 0;
+    async function loadSalesView(offset=0) {
+      SALES_OFFSET = Math.max(0, offset);
+      SALES_CACHE = await api(`/sales?limit=100&offset=${SALES_OFFSET}`);
       const cashiers = [...new Set(SALES_CACHE.map(r => r.cashier_name).filter(Boolean))].sort();
       const methods = [...new Set(SALES_CACHE.map(r => r.method_label || r.method).filter(Boolean))].sort();
       document.getElementById('main-content').innerHTML = `
         <div class="card">
           <div class="card-title">
             <span>Journal des Ventes</span>
-            <a class="btn btn-secondary btn-sm" href="/export">📥 Exporter CSV/Excel</a>
+            <a id="sv-export-link" class="btn btn-secondary btn-sm" href="/api/finance/export?kind=sales">📥 Exporter CSV/Excel</a>
           </div>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem;">
             <input type="date" id="sv-start" onchange="renderSalesTable()" style="width:auto;">
@@ -2160,6 +2162,11 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div id="sv-totals" style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.75rem;"></div>
           <table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead><tbody id="sv-tbody"></tbody></table>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.85rem;">
+            <button class="btn btn-secondary btn-sm" onclick="loadSalesView(${Math.max(0, SALES_OFFSET-100)})" ${SALES_OFFSET===0?'disabled':''}>← Précédent</button>
+            <small style="color:var(--text-muted);">Affichage ${SALES_OFFSET+1} – ${SALES_OFFSET+SALES_CACHE.length}</small>
+            <button class="btn btn-secondary btn-sm" onclick="loadSalesView(${SALES_OFFSET+100})" ${SALES_CACHE.length<100?'disabled':''}>Suivant →</button>
+          </div>
         </div>
       `;
       renderSalesTable();
@@ -2169,6 +2176,15 @@ HTML_PAGE = """<!DOCTYPE html>
       const e = document.getElementById('sv-end')?.value || '';
       const m = document.getElementById('sv-method')?.value || '';
       const csh = document.getElementById('sv-cashier')?.value || '';
+      const expEl = document.getElementById('sv-export-link');
+      if (expEl) {
+        const p = new URLSearchParams({ kind: 'sales' });
+        if (s) p.set('start', s);
+        if (e) p.set('end', e);
+        if (m) p.set('method', m);
+        if (csh) p.set('cashier', csh);
+        expEl.href = '/api/finance/export?' + p.toString();
+      }
       const rows = SALES_CACHE.filter(r => {
         const d = (r.ts || '').slice(0, 10);
         const ml = r.method_label || r.method;
@@ -2730,7 +2746,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 <td>${e.date_fr || fmtDateFR(e.ts)}</td>
                 <td><b>${e.category}</b></td>
                 <td>${e.description || '-'}</td>
-                <td>${e.frequency || 'ponctuelle'}</td>
+                <td>${(e.frequency||'').toLowerCase()==='mensuelle'?'Mensuelle':'Ponctuelle'}</td>
                 <td><b>${fmtFCFA(e.amount)}</b></td>
                 <td style="display:flex; gap:0.35rem;">
                   <button class="btn btn-secondary btn-sm" onclick="editExpenseModal(${e.id})">Modifier</button>
@@ -2911,12 +2927,22 @@ HTML_PAGE = """<!DOCTYPE html>
                 Autoriser exceptionnellement le caissier à réceptionner les livraisons (désactivé par défaut — antifraude)
               </label>
             </div>
+            <div style="margin-bottom:1rem; padding:0.75rem; background:#f8fafc; border-radius:8px;">
+              <div style="font-weight:700; font-size:0.88rem; margin-bottom:0.5rem;">Plan de comptes SYSCOHADA (paramétrable)</div>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:0.5rem; font-size:0.8rem;">
+                ${Object.entries(s.syscohada_accounts || {}).map(([k, v]) => `
+                  <div><label>${k}</label><input class="sysc-inp" data-key="${k}" value="${v}"></div>
+                `).join('')}
+              </div>
+            </div>
             <button type="submit" class="btn btn-primary" style="width:100%;">Enregistrer les paramètres</button>
           </form>
         </div>`;
     }
     async function saveSet(e) {
       e.preventDefault();
+      const sysc = {};
+      document.querySelectorAll('.sysc-inp').forEach(inp => { sysc[inp.dataset.key] = inp.value.trim(); });
       await api('/api/settings', 'POST', {
         name: document.getElementById('s-name').value,
         city: document.getElementById('s-city').value,
@@ -2933,7 +2959,8 @@ HTML_PAGE = """<!DOCTYPE html>
         vat_rate: parseFloat(document.getElementById('s-vat').value || 19.25),
         expiry_warn_days: parseInt(document.getElementById('s-warn').value || 90),
         footer: document.getElementById('s-footer').value,
-        allow_cashier_receive: document.getElementById('s-cashier-rec').checked ? 1 : 0
+        allow_cashier_receive: document.getElementById('s-cashier-rec').checked ? 1 : 0,
+        syscohada_accounts: sysc
       });
       showToast('Paramètres enregistrés.', 'success'); initSession();
     }
@@ -3183,7 +3210,9 @@ def make_handler(c):
                     return self._send(200, pharmacy_ops.export_syscohada_csv(c, u, qs.get("start", [None])[0], qs.get("end", [None])[0]), "text/csv; charset=utf-8")
                 if method == "GET" and path == "/api/finance/export":
                     return self._send(200, pharmacy_ops.export_finance_table_csv(
-                        c, u, qs.get("kind", ["pnl"])[0], qs.get("period", ["all"])[0], qs.get("start", [None])[0], qs.get("end", [None])[0]
+                        c, u, qs.get("kind", ["pnl"])[0], qs.get("period", ["all"])[0],
+                        qs.get("start", [None])[0], qs.get("end", [None])[0],
+                        qs.get("method", [""])[0], qs.get("cashier", [""])[0]
                     ), "text/csv; charset=utf-8")
                 if method == "POST" and path == "/api/expenses/create":
                     return self._send(200, {"expense_id": pharmacy_ops.record_expense(
@@ -3252,7 +3281,7 @@ def make_handler(c):
                 if method == "GET" and len(p) >= 3 and p[1] == "receipt":
                     return self._send(200, pharmacy_ops.receipt(c, u, int(p[2]), reprint=True))
                 if method == "GET" and path == "/sales":
-                    return self._send(200, pharmacy_ops.sales_list(c, u))
+                    return self._send(200, pharmacy_ops.sales_list(c, u, qs.get("limit", ["200"])[0], qs.get("offset", ["0"])[0]))
                 if method == "GET" and path == "/prescriptions":
                     return self._send(200, pharmacy_ops.list_prescriptions(c, u))
                 if method == "POST" and path == "/cash_closing":
