@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v4';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v5';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -648,13 +648,19 @@ HTML_PAGE = """<!DOCTYPE html>
     // B. ESPACE PRIVÉ DE L'OFFICINE (/workspace)
     // =========================================================================
     let PHARMACY_CFG = {};
+    function hasPerm(p) {
+      const perms = (CURRENT_USER && CURRENT_USER.permissions) || [];
+      return perms.includes('pharmacy_all') || perms.includes(p);
+    }
     async function setupPharmacyWorkspaceUI() {
       const r = CURRENT_USER.role;
       const isOwner = (r === 'owner');
-      const isFin = ['owner', 'accountant', 'auditor'].includes(r);
+      const isFin = hasPerm('finance_view');
       try { PHARMACY_CFG = await api('/api/settings'); } catch (e) { PHARMACY_CFG = {}; }
       const showBranches = (PHARMACY_CFG.branches_enabled === 1);
-      const canReceive = (r !== 'cashier') || (PHARMACY_CFG.allow_cashier_receive === 1);
+      const canReceive = hasPerm('receive') || (r === 'cashier' && PHARMACY_CFG.allow_cashier_receive === 1);
+      const canPO = hasPerm('purchase_orders') || canReceive;
+      const canRx = hasPerm('prescription_create') || hasPerm('prescription_view_all');
 
       document.getElementById('brand-env-title').innerText = 'PharmaClair';
       document.getElementById('btn-mobile-switch').style.display = isOwner ? 'inline-flex' : 'none';
@@ -690,19 +696,22 @@ HTML_PAGE = """<!DOCTYPE html>
         nav.innerHTML = `
           <div class="nav-section">OPÉRATIONS QUOTIDIENNES</div>
           <button class="nav-btn active" onclick="loadEmployeeWorkspace()">Mon espace de travail</button>
-          ${['cashier','pharmacist','branch_manager'].includes(r) ? `<button class="nav-btn" onclick="loadPOS()">Point de vente</button>` : ''}
-          ${['cashier','pharmacist','branch_manager'].includes(r) ? `<button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>` : ''}
-          ${['cashier','branch_manager','accountant'].includes(r) ? `<button class="nav-btn" onclick="loadMyCashRegister()">Ma caisse</button>` : ''}
+          ${(hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadPOS()">Point de vente</button>` : ''}
+          ${(hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>` : ''}
+          ${hasPerm('cash_count') ? `<button class="nav-btn" onclick="loadMyCashRegister()">Ma caisse</button>` : ''}
           <div class="nav-section">OPÉRATIONS PHARMACEUTIQUES</div>
-          <button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>
-          <button class="nav-btn" onclick="${(CURRENT_USER.permissions||[]).includes('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>
-          <button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>
-          <button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>
+          ${hasPerm('customers') ? `<button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>` : ''}
+          ${canRx ? `<button class="nav-btn" onclick="${hasPerm('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>` : ''}
+          ${hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>` : ''}
+          ${hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>` : ''}
           ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>` : ''}
-          <button class="nav-btn" onclick="loadPhysicalCountModule()">Inventaire physique</button>
+          ${hasPerm('count') ? `<button class="nav-btn" onclick="loadPhysicalCountModule()">Inventaire physique</button>` : ''}
+          ${canPO ? `<button class="nav-btn" onclick="loadPurchaseOrdersModule()">Bons de commande</button>` : ''}
+          ${hasPerm('block') ? `<button class="nav-btn" onclick="loadDestructionModule()">Destruction périmés</button>` : ''}
+          ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReturnsModule()">Retours fournisseur</button>` : ''}
           <div class="nav-section">MON TRAVAIL</div>
-          <button class="nav-btn" onclick="loadTasksModule()">Mes tâches</button>
-          <button class="nav-btn" onclick="loadApprovalsModule()">Mes demandes</button>
+          ${hasPerm('tasks') ? `<button class="nav-btn" onclick="loadTasksModule()">Mes tâches</button>` : ''}
+          ${hasPerm('requests') ? `<button class="nav-btn" onclick="loadApprovalsModule()">Mes demandes</button>` : ''}
           ${isFin ? `<div class="nav-section">FINANCES</div><button class="nav-btn" onclick="loadFinanceView()">Compte de Résultat</button>` : ''}
         `;
         loadEmployeeWorkspace();
@@ -714,8 +723,92 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('topbar-org-name').innerText = ws.pharmacy_name || 'Officine';
       const isOpen = !!ws.cash_session;
       const isOverdue = isOpen && ws.cash_session.is_overdue;
-      const canRec = (CURRENT_USER.role === 'owner' || CURRENT_USER.role === 'stock' || CURRENT_USER.role === 'pharmacist' || CURRENT_USER.role === 'branch_manager' || (CURRENT_USER.permissions||[]).includes('receive'));
-      const canViewAllRx = (CURRENT_USER.permissions||[]).includes('prescription_view_all');
+      const r = CURRENT_USER.role;
+      const canCash = hasPerm('cash_count');
+      const canSell = hasPerm('own_sales') || hasPerm('sell');
+      const canCust = hasPerm('customers');
+      const canRec = hasPerm('receive') || (r === 'cashier' && PHARMACY_CFG.allow_cashier_receive === 1);
+      const canStock = hasPerm('stock_view');
+      const canCount = hasPerm('count');
+      const canRx = hasPerm('prescription_create') || hasPerm('prescription_view_all');
+      const canViewAllRx = hasPerm('prescription_view_all');
+      const isStockProfile = (r === 'stock' || (canStock && !canSell && !canCash));
+
+      if (isStockProfile) {
+        document.getElementById('main-content').innerHTML = `
+          <div style="margin-bottom:1.25rem;">
+            <h2 style="font-size:1.5rem; font-weight:800;">Espace Magasinier & Gestion des Stocks</h2>
+            <p style="font-size:0.9rem; color:var(--text-muted); margin-top:0.2rem;">${ws.date_display}</p>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card err" style="cursor:pointer;" onclick="loadExpiringModule('expired')">
+              <div class="kpi-label">Lots périmés</div>
+              <div class="kpi-val">${ws.expired_count ?? 0}</div>
+            </div>
+            <div class="kpi-card acc" style="cursor:pointer;" onclick="loadExpiringModule('30')">
+              <div class="kpi-label">Lots ≤ 30 jours</div>
+              <div class="kpi-val">${ws.expiring_30_count ?? 0}</div>
+            </div>
+            <div class="kpi-card sec" style="cursor:pointer;" onclick="loadExpiringModule('90')">
+              <div class="kpi-label">Lots ≤ 90 jours</div>
+              <div class="kpi-val">${ws.expiring_90_count ?? 0}</div>
+            </div>
+            <div class="kpi-card ${ws.low_stock_count > 0 ? 'err' : ''}" style="cursor:pointer;" onclick="loadInventoryView('low')">
+              <div class="kpi-label">Sous le seuil min.</div>
+              <div class="kpi-val">${ws.low_stock_count ?? 0}</div>
+            </div>
+            <div class="kpi-card" style="cursor:pointer;" onclick="loadSupplierReceptionModule()">
+              <div class="kpi-label">Réceptions brouillon</div>
+              <div class="kpi-val">${ws.draft_receipts_count ?? 0}</div>
+            </div>
+            <div class="kpi-card" style="cursor:pointer;" onclick="loadApprovalsModule()">
+              <div class="kpi-label">Demandes en attente</div>
+              <div class="kpi-val">${ws.pending_requests_count ?? 0}</div>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:1rem; margin-bottom:1.75rem;">
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadSupplierReceptionModule()">
+              <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">🚚</div>
+              <div><div style="font-weight:700; font-size:1rem;">Réception fournisseur</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Enregistrer une livraison</div></div>
+            </div>
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadPhysicalCountModule()">
+              <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📋</div>
+              <div><div style="font-weight:700; font-size:1rem;">Inventaire physique</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Comptage à l'aveugle</div></div>
+            </div>
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadExpiringModule()">
+              <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📅</div>
+              <div><div style="font-weight:700; font-size:1rem;">Péremptions</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">${ws.expiring_count} lot(s) à surveiller</div></div>
+            </div>
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadPurchaseOrdersModule()">
+              <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">🧾</div>
+              <div><div style="font-weight:700; font-size:1rem;">Bon de commande</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Réapprovisionner les ruptures</div></div>
+            </div>
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadDestructionModule()">
+              <div style="background:#fef2f2; color:#dc2626; padding:0.7rem; border-radius:10px; font-size:1.2rem;">🗑️</div>
+              <div><div style="font-weight:700; font-size:1rem;">Destruction des périmés</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Quarantaine & PV</div></div>
+            </div>
+            <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadSupplierReturnsModule()">
+              <div style="background:#fff7ed; color:#c2410c; padding:0.7rem; border-radius:10px; font-size:1.2rem;">↩️</div>
+              <div><div style="font-weight:700; font-size:1rem;">Retours fournisseur</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Produits non conformes & avoirs</div></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Tâches de stock à effectuer</div>
+            <div style="display:flex; flex-direction:column; gap:0.75rem;">
+              ${(ws.tasks || []).map(t => `
+                <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; background:#f8fafc; border-radius:8px;">
+                  <div><b>${t.title}</b> <span class="badge badge-info">${trStatus(t.priority)}</span><br><small style="color:var(--text-muted)">${t.instructions}</small></div>
+                  <button class="btn btn-primary btn-sm" onclick="completeTask(${t.id})">Terminer</button>
+                </div>
+              `).join('') || '<p style="color:var(--text-muted);">Aucune tâche de stock en attente.</p>'}
+            </div>
+          </div>
+        `;
+        return;
+      }
 
       document.getElementById('main-content').innerHTML = `
         <div style="margin-bottom:1.25rem;">
@@ -723,6 +816,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <p style="font-size:0.9rem; color:var(--text-muted); margin-top:0.2rem;">${ws.date_display}</p>
         </div>
 
+        ${canCash ? `
         <div style="background:${!isOpen || isOverdue ? '#fef2f2' : '#ecfdf5'}; border:1px solid ${!isOpen || isOverdue ? '#fecaca' : '#a7f3d0'}; border-radius:12px; padding:0.95rem 1.25rem; margin-bottom:1.5rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; cursor:pointer;" onclick="loadMyCashRegister()">
           <div style="display:flex; align-items:center; gap:0.6rem; font-weight:700; color:${!isOpen || isOverdue ? '#991b1b' : '#065f46'};">
             <span>${!isOpen ? '🔒 Caisse fermée (Cliquer pour ouvrir)' : (isOverdue ? `⚠️ Caisse non clôturée depuis ${ws.cash_session.days_open} jour(s) — Clôturer avant de vendre` : '✅ Caisse ouverte')}</span>
@@ -730,18 +824,20 @@ HTML_PAGE = """<!DOCTYPE html>
           <div style="font-size:0.85rem; color:${!isOpen || isOverdue ? '#b91c1c' : '#047857'}; font-weight:600;">
             ${isOpen ? 'Depuis le ' + (ws.cash_session.opened_at_fr || ws.cash_session.opened_at) : 'Ouvrir ma session'}
           </div>
-        </div>
+        </div>` : ''}
 
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:1rem; margin-bottom:1.75rem;">
+          ${canSell ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadPOS()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">🛒</div>
             <div><div style="font-weight:700; font-size:1rem;">Nouvelle vente</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Enregistrer et encaisser</div></div>
-          </div>
+          </div>` : ''}
 
+          ${canCust ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadCustomersModule()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">👥</div>
             <div><div style="font-weight:700; font-size:1rem;">Dossiers clients</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Rechercher ou enregistrer</div></div>
-          </div>
+          </div>` : ''}
 
           ${canRec ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadSupplierReceptionModule()">
@@ -749,48 +845,53 @@ HTML_PAGE = """<!DOCTYPE html>
             <div><div style="font-weight:700; font-size:1rem;">Réception fournisseur</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Enregistrer une livraison</div></div>
           </div>` : ''}
 
+          ${canStock ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadInventoryView()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📦</div>
             <div><div style="font-weight:700; font-size:1rem;">Stocks</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Vérifier la disponibilité</div></div>
           </div>
-
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadExpiringModule()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📅</div>
             <div><div style="font-weight:700; font-size:1rem;">Péremptions</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">${ws.expiring_count} lot(s) à surveiller</div></div>
-          </div>
+          </div>` : ''}
 
+          ${canCount ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadPhysicalCountModule()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📋</div>
             <div><div style="font-weight:700; font-size:1rem;">Inventaire</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Compter et signaler</div></div>
-          </div>
+          </div>` : ''}
 
+          ${canRx ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="${canViewAllRx ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">📄</div>
             <div><div style="font-weight:700; font-size:1rem;">Ordonnances</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Saisir et transmettre</div></div>
-          </div>
+          </div>` : ''}
 
+          ${canCash ? `
           <div class="card" style="margin-bottom:0; cursor:pointer; display:flex; align-items:flex-start; gap:1rem;" onclick="loadMyCashRegister()">
             <div style="background:#ecfdf5; color:#059669; padding:0.7rem; border-radius:10px; font-size:1.2rem;">💳</div>
             <div><div style="font-weight:700; font-size:1rem;">Ma caisse</div><div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.2rem;">Encaissements et clôture</div></div>
-          </div>
+          </div>` : ''}
         </div>
 
         <div class="card">
           <div class="card-title">Tâches à effectuer</div>
           <div style="display:flex; flex-direction:column; gap:0.75rem;">
+            ${canStock ? `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; border-bottom:1px solid var(--border); cursor:pointer;" onclick="loadExpiringModule()">
               <div><b>Vérifier les produits proches de la péremption</b><br><small style="color:var(--text-muted)">${ws.expiring_count} lot(s) concerné(s)</small></div>
               <span>›</span>
-            </div>
+            </div>` : ''}
             ${canRec ? `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; border-bottom:1px solid var(--border); cursor:pointer;" onclick="loadSupplierReceptionModule()">
               <div><b>Réceptionner une livraison fournisseur</b><br><small style="color:var(--text-muted)">${ws.pending_deliveries_count} commande(s) attendue(s)</small></div>
               <span>›</span>
             </div>` : ''}
+            ${canCount ? `
             <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; border-bottom:1px solid var(--border); cursor:pointer;" onclick="loadPhysicalCountModule()">
               <div><b>Signaler les ruptures de stock</b><br><small style="color:var(--text-muted)">${ws.low_stock_count} référence(s) concernée(s)</small></div>
               <span>›</span>
-            </div>
+            </div>` : ''}
             ${(ws.tasks || []).map(t => `
               <div style="display:flex; justify-content:space-between; align-items:center; padding:0.75rem; background:#f8fafc; border-radius:8px;">
                 <div><b>${t.title}</b> <span class="badge badge-info">${trStatus(t.priority)}</span><br><small style="color:var(--text-muted)">${t.instructions}</small></div>
@@ -986,24 +1087,32 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
-    async function loadExpiringModule(days='90') {
+    async function loadExpiringModule(days='90', loc='') {
       const lots = await api('/api/lots/expiring?days=' + days);
+      const locs = [...new Set(lots.map(l => l.storage_location || 'Rayon Principal'))].sort();
+      const filtered = loc ? lots.filter(l => (l.storage_location || 'Rayon Principal') === loc) : lots;
       document.getElementById('main-content').innerHTML = `
         <div class="card">
           <div class="card-title">
             <span>Produits Proches de la Péremption</span>
-            <select onchange="loadExpiringModule(this.value)" style="width:auto;">
-              <option value="expired" ${days==='expired'?'selected':''}>Déjà périmés</option>
-              <option value="7" ${days==='7'?'selected':''}>≤ 7 jours</option>
-              <option value="30" ${days==='30'?'selected':''}>≤ 30 jours</option>
-              <option value="90" ${days==='90'?'selected':''}>≤ 90 jours</option>
-              <option value="180" ${days==='180'?'selected':''}>≤ 180 jours</option>
-              <option value="3650" ${days==='3650'?'selected':''}>Tous les lots</option>
-            </select>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <select onchange="loadExpiringModule('${days}', this.value)" style="width:auto;">
+                <option value="">Tous emplacements</option>
+                ${locs.map(x => `<option value="${x}" ${x===loc?'selected':''}>${x}</option>`).join('')}
+              </select>
+              <select onchange="loadExpiringModule(this.value, '${loc}')" style="width:auto;">
+                <option value="expired" ${days==='expired'?'selected':''}>Déjà périmés</option>
+                <option value="7" ${days==='7'?'selected':''}>≤ 7 jours</option>
+                <option value="30" ${days==='30'?'selected':''}>≤ 30 jours</option>
+                <option value="90" ${days==='90'?'selected':''}>≤ 90 jours</option>
+                <option value="180" ${days==='180'?'selected':''}>≤ 180 jours</option>
+                <option value="3650" ${days==='3650'?'selected':''}>Tous les lots</option>
+              </select>
+            </div>
           </div>
           <table>
             <thead><tr><th>Médicament</th><th>Lot</th><th>Emplacement</th><th>Expiration</th><th>Jours</th><th>Qté</th><th>Statut</th></tr></thead>
-            <tbody>${lots.map(l => `
+            <tbody>${filtered.map(l => `
               <tr>
                 <td><b>${l.drug_name}</b><br><small>${l.dosage||''} ${l.form||''}</small></td>
                 <td><code>${l.lot_no}</code></td>
@@ -1286,9 +1395,37 @@ HTML_PAGE = """<!DOCTYPE html>
       loadCustomersModule();
     }
 
+    let TASKS_USERS_CACHE = [];
     async function loadTasksModule() {
-      const tasks = await api('/api/tasks');
+      const isMgr = ['owner', 'branch_manager'].includes(CURRENT_USER.role);
+      const [tasks, users] = await Promise.all([
+        api('/api/tasks'),
+        isMgr ? api('/users').catch(() => []) : Promise.resolve([])
+      ]);
+      TASKS_USERS_CACHE = users || [];
       document.getElementById('main-content').innerHTML = `
+        ${isMgr && TASKS_USERS_CACHE.length ? `
+        <div class="card">
+          <div class="card-title">Assigner une nouvelle tâche</div>
+          <form onsubmit="createTaskForm(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr auto; gap:0.65rem; align-items:end;">
+            <div>
+              <label>Type de tâche</label>
+              <select id="tk-type" onchange="suggestTaskAssignee(this.value)">
+                <option value="stock">Stock / Péremptions / Réception</option>
+                <option value="cashier">Caisse / Vente</option>
+                <option value="pharmacist">Clinique / Ordonnance</option>
+              </select>
+            </div>
+            <div>
+              <label>Assigner à</label>
+              <select id="tk-user">${TASKS_USERS_CACHE.filter(u=>u.active).map(u=>`<option value="${u.id}" data-role="${u.role}">${u.full_name || u.username} (${trRole(u.role)})</option>`).join('')}</select>
+            </div>
+            <div><label>Priorité</label><select id="tk-prio"><option value="normal">Normale</option><option value="high">Haute</option></select></div>
+            <div><button type="submit" class="btn btn-primary">Assigner</button></div>
+            <div style="grid-column:span 2;"><label>Titre</label><input id="tk-title" placeholder="Ex: Vérifier les lots critiques" required></div>
+            <div style="grid-column:span 2;"><label>Instructions</label><input id="tk-instr" placeholder="Détails de la tâche..."></div>
+          </form>
+        </div>` : ''}
         <div class="card">
           <div class="card-title">Tâches Opérationnelles</div>
           <table><thead><tr><th>Tâche</th><th>Assignée à</th><th>Priorité</th><th>Statut</th><th>Action</th></tr></thead>
@@ -1300,9 +1437,27 @@ HTML_PAGE = """<!DOCTYPE html>
               <td><span class="badge ${t.status==='completed'?'badge-success':'badge-warning'}">${trStatus(t.status)}</span></td>
               <td>${t.status==='pending' ? `<button class="btn btn-primary btn-sm" onclick="completeTask(${t.id})">Terminer</button>` : '✓'}</td>
             </tr>
-          `).join('')}</tbody></table>
+          `).join('') || '<tr><td colspan="5" style="text-align:center;">Aucune tâche assignée.</td></tr>'}</tbody></table>
         </div>
       `;
+      if (isMgr && TASKS_USERS_CACHE.length) suggestTaskAssignee('stock');
+    }
+    function suggestTaskAssignee(kind) {
+      const sel = document.getElementById('tk-user');
+      if (!sel) return;
+      const opt = Array.from(sel.options).find(o => o.dataset.role === kind);
+      if (opt) sel.value = opt.value;
+    }
+    async function createTaskForm(e) {
+      e.preventDefault();
+      await api('/api/tasks/create', 'POST', {
+        assigned_to: parseInt(document.getElementById('tk-user').value),
+        title: document.getElementById('tk-title').value.trim(),
+        instructions: document.getElementById('tk-instr').value.trim(),
+        priority: document.getElementById('tk-prio').value
+      });
+      showToast('Tâche assignée avec succès.', 'success');
+      loadTasksModule();
     }
     async function completeTask(id) {
       await api('/api/tasks/complete', 'POST', { task_id: id, completion_note: 'Effectué' });
@@ -1670,7 +1825,7 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Journal des Ventes</div><table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r.receipt_no}</b></td><td>${fmtDateFR(r.ts)}</td><td>${r.cashier_name}</td><td>${r.method}</td><td>${fmtFCFA(r.total)}</td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Ticket</button></td></tr>`).join('')}</tbody></table></div>`;
     }
 
-    async function loadInventoryView() {
+    async function loadInventoryView(filterMode='') {
       const drugs = await api('/drugs');
       window.DRUGS_INV = drugs;
       const canEdit = ['owner', 'stock', 'pharmacist', 'branch_manager'].includes(CURRENT_USER.role);
@@ -1679,14 +1834,22 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="card">
           <div class="card-title">
             <span>Stocks et Catalogue des Médicaments</span>
-            <div style="display:flex; gap:0.5rem;">
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
               ${canExport ? `<a class="btn btn-secondary btn-sm" href="/api/stock/export">📥 Export Valorisé CSV</a>` : ''}
               ${canEdit ? `<button class="btn btn-primary btn-sm" onclick="openDrugForm()">+ Nouveau produit</button>` : ''}
             </div>
           </div>
-          <input type="text" id="inv-q" placeholder="Rechercher par nom commercial, DCI ou code-barres..." oninput="renderInvTable()" style="margin-bottom:1rem;">
+          <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:1rem;">
+            <input type="text" id="inv-q" placeholder="Rechercher par nom, DCI ou code-barres..." oninput="renderInvTable()" style="flex:2; min-width:220px;">
+            <input type="text" id="inv-lot-q" placeholder="Rappel / N° de lot..." style="flex:1; min-width:160px;">
+            <button class="btn btn-secondary btn-sm" onclick="searchLotRecall()">🔍 Chercher lot</button>
+            <label style="display:flex; align-items:center; gap:0.4rem; white-space:nowrap; font-size:0.85rem;">
+              <input type="checkbox" id="inv-low-only" ${filterMode==='low'?'checked':''} onchange="renderInvTable()" style="width:auto;"> Sous le seuil min.
+            </label>
+          </div>
+          <div id="lot-recall-box" style="display:none; margin-bottom:1rem;"></div>
           <table>
-            <thead><tr><th>Réf</th><th>Médicament (DCI)</th><th>Prix Vente</th><th>Physique</th><th>Vendable</th><th>Lot FEFO</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Réf</th><th>Médicament (DCI)</th><th>Prix Vente</th><th>Physique</th><th>Seuil min.</th><th>Vendable</th><th>Lot FEFO</th><th>Actions</th></tr></thead>
             <tbody id="inv-tbody"></tbody>
           </table>
         </div>
@@ -1724,23 +1887,60 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function renderInvTable() {
       const q = (document.getElementById('inv-q')?.value || '').toLowerCase();
+      const lowOnly = !!document.getElementById('inv-low-only')?.checked;
       const canEdit = ['owner', 'stock', 'pharmacist', 'branch_manager'].includes(CURRENT_USER.role);
       const tb = document.getElementById('inv-tbody');
       if (!tb) return;
-      tb.innerHTML = (window.DRUGS_INV || []).filter(d => d.name.toLowerCase().includes(q) || (d.generic_name||'').toLowerCase().includes(q) || (d.barcode||'').includes(q)).map(d => `
+      tb.innerHTML = (window.DRUGS_INV || []).filter(d => {
+        const matchQ = d.name.toLowerCase().includes(q) || (d.generic_name||'').toLowerCase().includes(q) || (d.barcode||'').includes(q);
+        const isLow = d.physical <= (d.min_stock || 10);
+        return matchQ && (!lowOnly || isLow);
+      }).map(d => {
+        const isLow = d.physical <= (d.min_stock || 10);
+        return `
         <tr>
           <td><code>${d.ref || '-'}</code></td>
           <td><b>${d.name}</b><br><small>${d.generic_name || ''} ${d.dosage || ''}</small></td>
           <td>${fmtFCFA(d.price)}</td>
-          <td><span class="badge ${d.physical <= d.min_stock ? 'badge-danger' : 'badge-info'}">${d.physical}</span></td>
+          <td><span class="badge ${isLow ? 'badge-danger' : 'badge-info'}">${d.physical}</span>${isLow ? '<br><small style="color:#dc2626; font-weight:700;">Stock faible</small>' : ''}</td>
+          <td>${d.min_stock || 10}</td>
           <td>${d.sellable}</td>
           <td>${d.next_lot_no ? `${d.next_lot_no} (${d.next_expiry_fr || d.next_expiry})` : '-'}</td>
-          <td>
+          <td style="display:flex; gap:0.3rem; flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" onclick="viewAllLots(${d.id}, '${d.name.replace(/'/g, '')}')">Lots</button>
+            <button class="btn btn-secondary btn-sm" onclick="printDrugLabel(${d.id})">🏷️ Étiquette</button>
             ${canEdit ? `<button class="btn btn-secondary btn-sm" onclick="openDrugForm(${d.id})">Modifier</button>` : ''}
           </td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
+    }
+    async function searchLotRecall() {
+      const q = (document.getElementById('inv-lot-q')?.value || '').trim();
+      const box = document.getElementById('lot-recall-box');
+      if (!q) { box.style.display = 'none'; return; }
+      const lots = await api('/api/lots/search?q=' + encodeURIComponent(q));
+      box.style.display = 'block';
+      box.innerHTML = `<div style="background:#f8fafc; border:1px solid var(--border); padding:0.75rem; border-radius:8px;">
+        <b>Résultats recherche lot "${q}" (${lots.length}) :</b>
+        ${lots.map(l => `<div style="display:flex; justify-content:space-between; align-items:center; padding:0.35rem 0; border-bottom:1px solid var(--border);">
+          <span><code>${l.lot_no}</code> — <b>${l.drug_name}</b> (Qté: ${l.qty}, Exp: ${l.expiry}, Rayon: ${l.storage_location||'Principal'}, Statut: <b>${trStatus(l.status)}</b>)</span>
+          ${hasPerm('block') ? `<button class="btn btn-danger btn-sm" onclick="toggleBlockLot(${l.id}, '${l.status==='ok'?'blocked':'ok'}')">${l.status==='ok'?'Bloquer lot':'Débloquer'}</button>` : ''}
+        </div>`).join('') || '<div>Aucun lot trouvé.</div>'}
+      </div>`;
+    }
+    function printDrugLabel(drugId) {
+      const d = (window.DRUGS_INV || []).find(x => x.id === drugId);
+      if (!d) return;
+      const code = d.barcode || d.ref || ('PC-' + String(d.id).padStart(5, '0'));
+      showModalHtml('Étiquette code-barres interne', `
+        <div style="border:2px dashed #334155; padding:1rem; text-align:center; border-radius:8px; margin-bottom:1rem;">
+          <div style="font-weight:800; font-size:1rem;">${d.name}</div>
+          <div style="font-size:0.8rem; color:var(--text-muted);">${d.dosage || ''} ${d.pack || ''}</div>
+          <div style="font-family:monospace; font-size:1.35rem; letter-spacing:3px; margin:0.5rem 0; font-weight:800;">|||| ${code} ||||</div>
+          <div style="font-weight:800; font-size:1.1rem; color:var(--primary-dark);">${fmtFCFA(d.price)}</div>
+        </div>
+        <button class="btn btn-primary" style="width:100%;" onclick="window.print()">🖨️ Imprimer l'étiquette</button>
+      `);
     }
 
     function openDrugForm(id=null) {
@@ -1788,8 +1988,229 @@ HTML_PAGE = """<!DOCTYPE html>
 
     async function viewAllLots(drugId, drugName) {
       const s = await api('/stock/' + drugId);
-      const list = (s.lots || []).map(l => `- Lot ${l.lot_no} | Exp: ${l.expiry} | Qté: ${l.qty} | Statut: ${trStatus(l.status)}`).join('\\n');
-      showModalInfo(`Lots enregistrés pour ${drugName}`, list || 'Aucun lot');
+      const canBlock = hasPerm('block');
+      const canReq = hasPerm('requests') || CURRENT_USER.role === 'owner';
+      const rowsHtml = (s.lots || []).map(l => `
+        <div style="border:1px solid var(--border); border-radius:8px; padding:0.65rem; margin-bottom:0.5rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.4rem;">
+            <div><code>${l.lot_no}</code> | Exp: <b>${l.expiry}</b> | Qté: <b>${l.qty}</b> | Statut: <span class="badge ${l.status==='ok'?'badge-success':'badge-danger'}">${trStatus(l.status)}</span></div>
+            ${canBlock ? `<button class="btn btn-${l.status==='ok'?'danger':'secondary'} btn-sm" onclick="toggleBlockLot(${l.id}, '${l.status==='ok'?'blocked':'ok'}', ${drugId}, '${drugName.replace(/'/g,'')}')">${l.status==='ok'?'Bloquer (rappel/doute)':'Débloquer'}</button>` : ''}
+          </div>
+          <div style="display:flex; gap:0.4rem; margin-top:0.45rem; align-items:center;">
+            <input id="loc-${l.id}" value="${(l.storage_location||'Rayon Principal').replace(/"/g,'&quot;')}" placeholder="Emplacement" style="flex:1;">
+            <button class="btn btn-secondary btn-sm" onclick="saveLotLoc(${l.id})">Emplacement</button>
+          </div>
+          ${canReq ? `
+          <div style="display:flex; gap:0.4rem; margin-top:0.45rem; align-items:center; flex-wrap:wrap;">
+            <select id="adj-code-${l.id}" style="width:110px;"><option value="casse">Casse</option><option value="vol">Vol</option><option value="erreur">Erreur</option><option value="perime">Périmé</option></select>
+            <input type="number" id="adj-delta-${l.id}" placeholder="-1" style="width:70px;">
+            <input type="text" id="adj-note-${l.id}" placeholder="Motif obligatoire..." style="flex:1;">
+            <button class="btn btn-primary btn-sm" onclick="requestLotAdj(${l.id})">Demander ajust.</button>
+          </div>` : ''}
+        </div>
+      `).join('') || '<p>Aucun lot enregistré.</p>';
+      showModalHtml(`Lots — ${drugName}`, rowsHtml);
+    }
+    async function toggleBlockLot(lotId, status, drugId=null, drugName='') {
+      await api('/api/lots/block', 'POST', { lot_id: lotId, status, reason: status==='ok'?'':'Blocage qualité / rappel' });
+      showToast(status==='ok' ? 'Lot débloqué.' : 'Lot bloqué (exclu des ventes).', 'success');
+      if (drugId) viewAllLots(drugId, drugName); else searchLotRecall();
+    }
+    async function saveLotLoc(lotId) {
+      const loc = document.getElementById('loc-' + lotId).value.trim();
+      await api('/api/lots/location', 'POST', { lot_id: lotId, storage_location: loc });
+      showToast('Emplacement mis à jour : ' + loc, 'success');
+    }
+    async function requestLotAdj(lotId) {
+      const delta = parseInt(document.getElementById('adj-delta-' + lotId).value);
+      const code = document.getElementById('adj-code-' + lotId).value;
+      const note = document.getElementById('adj-note-' + lotId).value.trim();
+      if (!delta || !note) return showToast('Quantité (+/-) et motif obligatoires.', 'error');
+      await api('/api/stock/adjustment_request', 'POST', { lot_id: lotId, qty_delta: delta, reason_code: code, note });
+      showToast("Demande d'ajustement envoyée au titulaire pour approbation.", 'success');
+      document.getElementById('info-modal').style.display = 'none';
+    }
+
+    async function loadPurchaseOrdersModule() {
+      const [sugs, pos] = await Promise.all([api('/api/purchase_orders/suggestions'), api('/api/purchase_orders')]);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">Nouveau Bon de Commande Fournisseur</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr auto; gap:0.65rem; margin-bottom:1rem;">
+            <select id="po-sup">
+              <option value="Laborex Cameroun">Laborex Cameroun</option>
+              <option value="UbiPharm Cameroun">UbiPharm Cameroun</option>
+              <option value="CENAME">CENAME</option>
+              <option value="Kopharma">Kopharma</option>
+            </select>
+            <input id="po-notes" placeholder="Observations commande...">
+            <button class="btn btn-primary" onclick="submitPurchaseOrder()">Créer Bon de Commande</button>
+          </div>
+          <table>
+            <thead><tr><th>Produit</th><th>Stock actuel</th><th>Seuil min.</th><th>Ventes 30j</th><th>Qté à commander</th><th>PU Achat</th></tr></thead>
+            <tbody>${sugs.map(s=>`
+              <tr>
+                <td><b>${s.name}</b></td>
+                <td><span class="badge ${s.sellable<=s.min_stock?'badge-danger':'badge-info'}">${s.sellable}</span></td>
+                <td>${s.min_stock}</td>
+                <td>${s.sold_30d}</td>
+                <td><input type="number" min="0" id="poq-${s.drug_id}" value="${s.suggested_qty}" style="width:85px;"></td>
+                <td>${fmtFCFA(s.unit_cost)}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">Tous les stocks sont au-dessus du seuil.</td></tr>'}</tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-title">Bons de Commande émis</div>
+          <table>
+            <thead><tr><th>N° BC</th><th>Date</th><th>Fournisseur</th><th>Montant</th><th>Actions</th></tr></thead>
+            <tbody>${pos.map(p=>`
+              <tr>
+                <td><b>${p.po_no}</b></td>
+                <td>${p.ts_fr}</td>
+                <td>${p.sup_label}</td>
+                <td>${fmtFCFA(p.total_amount)}</td>
+                <td style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                  <button class="btn btn-secondary btn-sm" onclick="prefillFromPO(${p.id})">Réceptionner</button>
+                  <a class="btn btn-secondary btn-sm" target="_blank" href="https://wa.me/?text=${encodeURIComponent('Bon de commande ' + p.po_no + ' (' + p.sup_label + ') - Total: ' + fmtFCFA(p.total_amount))}">WhatsApp</a>
+                  <button class="btn btn-secondary btn-sm" onclick="window.print()">PDF</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">Aucun bon de commande.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+      window._PO_SUGS = sugs;
+      window._PO_LIST = pos;
+    }
+    async function submitPurchaseOrder() {
+      const sugs = window._PO_SUGS || [];
+      const items = [];
+      for (const s of sugs) {
+        const q = parseInt(document.getElementById('poq-' + s.drug_id)?.value || 0);
+        if (q > 0) items.push({ drug_id: s.drug_id, qty: q, unit_cost: s.unit_cost });
+      }
+      if (!items.length) return showToast('Saisissez au moins une quantité > 0.', 'error');
+      const res = await api('/api/purchase_orders/create', 'POST', {
+        supplier_name: document.getElementById('po-sup').value,
+        notes: document.getElementById('po-notes').value.trim(),
+        items
+      });
+      showToast(`Bon de commande ${res.po_no} créé (${fmtFCFA(res.total_amount)}).`, 'success');
+      loadPurchaseOrdersModule();
+    }
+    function prefillFromPO(poId) {
+      const po = (window._PO_LIST || []).find(x => x.id === poId);
+      if (!po) return;
+      RECEPTION_LINES = (po.lines || []).map(ln => ({
+        drug_id: ln.drug_id, lot_no: '', expiry: '2027-12', qty: ln.qty_ordered, purchase_cost: ln.unit_cost, condition: 'ok'
+      }));
+      loadSupplierReceptionModule();
+      showToast(`Lignes pré-remplies depuis ${po.po_no}. Vérifiez les manquants éventuels.`, 'info');
+    }
+
+    async function loadDestructionModule() {
+      const data = await api('/api/quarantine/destruction');
+      const lots = data.eligible_lots || [];
+      const pvs = data.reports || [];
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">Mise en Quarantaine & Destruction des Périmés</div>
+          <table>
+            <thead><tr><th>Sélection</th><th>Médicament</th><th>Lot</th><th>Exp.</th><th>Qté</th><th>Valeur achat</th></tr></thead>
+            <tbody>${lots.map(l=>`
+              <tr>
+                <td><input type="checkbox" class="pv-chk" value="${l.id}" style="width:auto;"></td>
+                <td><b>${l.drug_name}</b></td>
+                <td><code>${l.lot_no}</code></td>
+                <td>${l.expiry}</td>
+                <td>${l.qty}</td>
+                <td>${fmtFCFA(l.qty * (l.purchase_price || 0))}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">Aucun lot périmé ou bloqué en stock positif.</td></tr>'}</tbody>
+          </table>
+          ${lots.length ? `
+          <div style="display:flex; gap:0.5rem; margin-top:1rem;">
+            <input id="pv-notes" placeholder="Motif / Observations destruction..." style="flex:1;">
+            <button class="btn btn-danger" onclick="submitDestructionPV()">Mettre en quarantaine & Générer PV</button>
+          </div>` : ''}
+        </div>
+        <div class="card">
+          <div class="card-title">Procès-Verbaux de Destruction</div>
+          <table>
+            <thead><tr><th>N° PV</th><th>Date</th><th>Valeur achat</th><th>Statut</th><th>Action</th></tr></thead>
+            <tbody>${pvs.map(p=>`
+              <tr>
+                <td><b>${p.pv_number}</b></td>
+                <td>${p.created_at_fr}</td>
+                <td>${fmtFCFA(p.total_purchase_value)}</td>
+                <td><span class="badge ${p.status==='approved'?'badge-success':'badge-warning'}">${trStatus(p.status)}</span></td>
+                <td><button class="btn btn-secondary btn-sm" onclick="window.print()">🖨️ Imprimer PV</button></td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">Aucun PV généré.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+    async function submitDestructionPV() {
+      const lot_ids = Array.from(document.querySelectorAll('.pv-chk:checked')).map(c => parseInt(c.value));
+      if (!lot_ids.length) return showToast('Sélectionnez au moins un lot.', 'error');
+      const res = await api('/api/quarantine/destruction', 'POST', {
+        lot_ids, notes: document.getElementById('pv-notes')?.value || ''
+      });
+      showToast(`PV ${res.pv_number} généré et transmis au titulaire.`, 'success');
+      loadDestructionModule();
+    }
+
+    async function loadSupplierReturnsModule() {
+      const [rets, lots] = await Promise.all([api('/api/returns_supplier'), api('/api/lots/search')]);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">Nouveau Retour Fournisseur (Non conforme / Endommagé)</div>
+          <form onsubmit="submitSupplierReturn(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem;">
+            <input id="sr-sup" placeholder="Fournisseur" value="Laborex Cameroun" required>
+            <input id="sr-bl" placeholder="N° BL origine">
+            <select id="sr-lot">${lots.map(l=>`<option value="${l.id}" data-cost="${l.purchase_price||0}" data-name="${l.drug_name}">${l.drug_name} (${l.lot_no} — Qté:${l.qty})</option>`).join('')}</select>
+            <input type="number" id="sr-qty" min="1" value="1" required>
+            <button type="submit" class="btn btn-primary">Enregistrer retour</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-title">Suivi des Retours & Avoirs Fournisseurs</div>
+          <table>
+            <thead><tr><th>Date</th><th>Fournisseur</th><th>BL</th><th>Montant</th><th>Avoir</th><th>Action</th></tr></thead>
+            <tbody>${rets.map(r=>`
+              <tr>
+                <td>${r.created_at_fr}</td>
+                <td><b>${r.supplier_name}</b></td>
+                <td>${r.bl_number || '-'}</td>
+                <td>${fmtFCFA(r.total_amount)}</td>
+                <td><span class="badge ${r.credit_note_status==='received'?'badge-success':'badge-warning'}">${r.credit_note_status==='received'?'Avoir reçu':'En attente'}</span></td>
+                <td>${r.credit_note_status==='expected' ? `<button class="btn btn-secondary btn-sm" onclick="markReturnCredit(${r.id})">Marquer avoir reçu</button>` : (r.credit_note_ref || '✓')}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">Aucun retour fournisseur.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+    async function submitSupplierReturn(e) {
+      e.preventDefault();
+      const sel = document.getElementById('sr-lot');
+      const opt = sel.options[sel.selectedIndex];
+      const qty = parseInt(document.getElementById('sr-qty').value);
+      const cost = parseInt(opt?.dataset.cost || 0);
+      await api('/api/returns_supplier/create', 'POST', {
+        supplier_name: document.getElementById('sr-sup').value.trim(),
+        bl_number: document.getElementById('sr-bl').value.trim(),
+        items: [{ lot_id: parseInt(sel.value), drug_name: opt?.dataset.name || '', qty, unit_cost: cost }]
+      });
+      showToast('Retour fournisseur enregistré et stock déduit.', 'success');
+      loadSupplierReturnsModule();
+    }
+    async function markReturnCredit(id) {
+      await api('/api/returns_supplier/credit', 'POST', { return_id: id, status: 'received', credit_note_ref: 'AV-' + id });
+      showToast('Avoir fournisseur marqué reçu.', 'success');
+      loadSupplierReturnsModule();
     }
 
     async function loadPsychotropicsView() {
@@ -2196,6 +2617,31 @@ def make_handler(c):
                     ))
                 if method == "GET" and path == "/api/lots/expiring":
                     return self._send(200, pharmacy_ops.list_expiring_lots(c, u, qs.get("days", ["90"])[0]))
+                if method == "GET" and path == "/api/lots/search":
+                    return self._send(200, pharmacy_ops.search_lots(c, u, qs.get("q", [""])[0], qs.get("location", [""])[0]))
+                if method == "POST" and path == "/api/lots/block":
+                    pharmacy_ops.block_lot(c, u, int(body["lot_id"]), body.get("status", "blocked"), body.get("reason", ""))
+                    return self._send(200, {"status": "ok"})
+                if method == "POST" and path == "/api/lots/location":
+                    return self._send(200, pharmacy_ops.update_lot_location(c, u, int(body["lot_id"]), body.get("storage_location", "")))
+                if method == "POST" and path == "/api/stock/adjustment_request":
+                    return self._send(200, pharmacy_ops.submit_stock_adjustment_request(c, u, int(body["lot_id"]), int(body["qty_delta"]), body.get("reason_code", "erreur"), body.get("note", "")))
+                if method == "GET" and path == "/api/purchase_orders/suggestions":
+                    return self._send(200, pharmacy_ops.suggest_purchase_orders(c, u))
+                if method == "GET" and path == "/api/purchase_orders":
+                    return self._send(200, pharmacy_ops.list_purchase_orders(c, u))
+                if method == "POST" and path == "/api/purchase_orders/create":
+                    return self._send(200, pharmacy_ops.create_purchase_order_by_name(c, u, body.get("supplier_name", ""), body.get("items", []), body.get("notes", "")))
+                if method == "GET" and path == "/api/quarantine/destruction":
+                    return self._send(200, pharmacy_ops.list_destruction_pvs(c, u))
+                if method == "POST" and path == "/api/quarantine/destruction":
+                    return self._send(200, pharmacy_ops.create_destruction_pv(c, u, body.get("lot_ids", []), body.get("notes", "")))
+                if method == "GET" and path == "/api/returns_supplier":
+                    return self._send(200, pharmacy_ops.list_supplier_returns(c, u))
+                if method == "POST" and path == "/api/returns_supplier/create":
+                    return self._send(200, pharmacy_ops.create_supplier_return(c, u, body.get("supplier_name", ""), body.get("bl_number", ""), body.get("items", []), body.get("receipt_id")))
+                if method == "POST" and path == "/api/returns_supplier/credit":
+                    return self._send(200, pharmacy_ops.update_supplier_return_credit(c, u, int(body["return_id"]), body.get("status", "received"), body.get("credit_note_ref", "")))
                 if method == "POST" and path == "/api/receive/delivery":
                     return self._send(200, pharmacy_ops.receive_supplier_delivery(c, u, body))
                 if method == "GET" and path == "/api/receive/history":

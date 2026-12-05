@@ -579,6 +579,34 @@ CREATE TABLE IF NOT EXISTS insurers(
   active INT DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS destruction_reports(
+  id INTEGER PRIMARY KEY,
+  pharmacy_id INT NOT NULL REFERENCES pharmacies(id),
+  pv_number TEXT NOT NULL,
+  created_by INT NOT NULL REFERENCES users(id),
+  approved_by INT DEFAULT NULL,
+  status TEXT DEFAULT 'pending',
+  total_purchase_value INT DEFAULT 0,
+  items_json TEXT NOT NULL,
+  notes TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  approved_at TEXT DEFAULT NULL
+);
+
+CREATE TABLE IF NOT EXISTS supplier_returns(
+  id INTEGER PRIMARY KEY,
+  pharmacy_id INT NOT NULL REFERENCES pharmacies(id),
+  supplier_name TEXT NOT NULL,
+  bl_number TEXT DEFAULT '',
+  receipt_id INT DEFAULT NULL,
+  items_json TEXT NOT NULL,
+  total_amount INT DEFAULT 0,
+  credit_note_status TEXT DEFAULT 'expected',
+  credit_note_ref TEXT DEFAULT '',
+  created_by INT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL
+);
+
 -- Index d'isolation multi-tenant pour hautes performances
 CREATE INDEX IF NOT EXISTS idx_drugs_ph ON drugs(pharmacy_id);
 CREATE INDEX IF NOT EXISTS idx_lots_ph_drug ON lots(pharmacy_id, drug_id);
@@ -712,6 +740,12 @@ def run_migrations(c):
         _add_col_if_missing(c, "audit", "prev_val", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "audit", "new_val", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "audit", "reason", "TEXT DEFAULT ''")
+
+        _add_col_if_missing(c, "lots", "blocked_reason", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "lots", "blocked_by", "INT DEFAULT NULL")
+        _add_col_if_missing(c, "lots", "blocked_at", "TEXT DEFAULT NULL")
+        _add_col_if_missing(c, "purchase_orders", "supplier_name", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "purchase_orders", "notes", "TEXT DEFAULT ''")
 
         _add_col_if_missing(c, "user_logins", "pharmacy_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "movements", "branch_id", "INT DEFAULT NULL")

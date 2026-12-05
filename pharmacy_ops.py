@@ -247,7 +247,7 @@ def receive(c, u, drug_id, lot_no, expiry, qty, purchase_cost=0, supplier="", bl
     audit_pharmacy(c, u, "receive", {"drug_id": drug_id, "lot_id": lid, "qty": qty, "cost": purchase_cost, "bl": bl})
     return lid
 
-def block_lot(c, u, lot_id, status="blocked"):
+def block_lot(c, u, lot_id, status="blocked", reason=""):
     need_pharmacy(c, u, "block")
     if status not in ("ok", "blocked", "recalled", "damaged"):
         raise Conflict("Statut de lot invalide")
@@ -257,8 +257,54 @@ def block_lot(c, u, lot_id, status="blocked"):
         if not l:
             raise Denied("Lot introuvable dans votre organisation.")
         prev = l["status"]
-        c.execute("UPDATE lots SET status=? WHERE id=? AND pharmacy_id=?", (status, lot_id, ph))
-    audit_pharmacy(c, u, "lot_status_change", {"lot_id": lot_id}, prev_val=prev, new_val=status)
+        if status == "ok":
+            c.execute("UPDATE lots SET status='ok', blocked_reason='', blocked_by=NULL, blocked_at=NULL WHERE id=? AND pharmacy_id=?", (lot_id, ph))
+        else:
+            c.execute("UPDATE lots SET status=?, blocked_reason=?, blocked_by=?, blocked_at=? WHERE id=? AND pharmacy_id=?",
+                      (status, (reason or "").strip(), u["id"], now(), lot_id, ph))
+    audit_pharmacy(c, u, "lot_status_change", {"lot_id": lot_id, "reason": reason}, prev_val=prev, new_val=status)
+
+def update_lot_location(c, u, lot_id, storage_location):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "count")
+    ph = u["pharmacy_id"]
+    loc = (storage_location or "").strip() or "Rayon Principal"
+    with DB_LOCK:
+        l = c.execute("SELECT id FROM lots WHERE id=? AND pharmacy_id=?", (lot_id, ph)).fetchone()
+        if not l:
+            raise Denied("Lot introuvable.")
+        c.execute("UPDATE lots SET storage_location=? WHERE id=? AND pharmacy_id=?", (loc, lot_id, ph))
+    audit_pharmacy(c, u, "lot_location_update", {"lot_id": lot_id, "storage_location": loc})
+    return {"status": "ok", "storage_location": loc}
+
+def search_lots(c, u, query="", location=""):
+    need_pharmacy(c, u, "stock_view")
+    ph = u["pharmacy_id"]
+    q = f"%{(query or '').strip().lower()}%"
+    with DB_LOCK:
+        sql = """
+            SELECT l.*, d.name as drug_name, d.ref as drug_ref, d.purchase_price
+            FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+            WHERE l.pharmacy_id=?
+        """
+        params = [ph]
+        if query and query.strip():
+            sql += " AND (LOWER(l.lot_no) LIKE ? OR LOWER(d.name) LIKE ? OR LOWER(d.ref) LIKE ?)"
+            params.extend([q, q, q])
+        if location and location.strip():
+            sql += " AND l.storage_location=?"
+            params.append(location.strip())
+        sql += " ORDER BY l.expiry_date ASC LIMIT 200"
+        rows = c.execute(sql, tuple(params)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            info = compute_expiry_info(r["expiry"], r["expiry_date"])
+            d["days_left"] = info["days_left"]
+            d["expiry_status"] = info["status_code"]
+            d["expiry_fr"] = info["expiry_fr"]
+            out.append(d)
+        return out
 
 # --- FOURNISSEURS & COMMANDES D'ACHAT ---
 
@@ -1147,7 +1193,11 @@ def employee_workspace_summary(c, u):
 
         p = c.execute("SELECT name, city, expiry_warn_days FROM pharmacies WHERE id=?", (ph,)).fetchone()
         warn_d = str(p["expiry_warn_days"] if p and p["expiry_warn_days"] else 90)
-        expiring_count = len(list_expiring_lots(c, u, days_filter=warn_d))
+        all_lots = list_expiring_lots(c, u, days_filter="3650")
+        expired_count = sum(1 for l in all_lots if l["days_left"] < 0)
+        expiring_30_count = sum(1 for l in all_lots if 0 <= l["days_left"] <= 30)
+        expiring_90_count = sum(1 for l in all_lots if 0 <= l["days_left"] <= 90)
+        expiring_count = sum(1 for l in all_lots if l["days_left"] <= int(warn_d))
 
         low_stock_count = c.execute("""
             SELECT COUNT(*) FROM (
@@ -1160,7 +1210,36 @@ def employee_workspace_summary(c, u):
             )
         """, (ph, today_iso, ph)).fetchone()[0]
 
+        draft_receipts_count = c.execute("SELECT COUNT(*) FROM goods_receipts WHERE pharmacy_id=? AND status='draft'", (ph,)).fetchone()[0]
+        pending_requests_count = c.execute("SELECT COUNT(*) FROM approval_requests WHERE pharmacy_id=? AND user_id=? AND status='pending'", (ph, u["id"])).fetchone()[0]
         pending_po = c.execute("SELECT COUNT(*) FROM purchase_orders WHERE pharmacy_id=? AND status IN ('approved','partial')", (ph,)).fetchone()[0]
+
+        # Génération automatique quotidienne des tâches stock pour le magasinier
+        if u.get("role") == "stock":
+            auto_defs = []
+            if expiring_30_count > 0:
+                auto_defs.append((
+                    f"{expiring_30_count} lot(s) expirent dans moins de 30 jours",
+                    "Vérifier les lots critiques et préparer la mise en quarantaine si nécessaire.",
+                    "high"
+                ))
+            if low_stock_count > 0:
+                auto_defs.append((
+                    f"{low_stock_count} produit(s) sous le seuil minimum",
+                    "Contrôler les références en alerte et préparer un bon de commande fournisseur.",
+                    "normal"
+                ))
+            for a_title, a_instr, a_prio in auto_defs:
+                exists_auto = c.execute("""
+                    SELECT id FROM employee_tasks
+                    WHERE pharmacy_id=? AND assigned_to=? AND status='pending' AND created_at LIKE ? AND title=?
+                """, (ph, u["id"], today_iso + "%", a_title)).fetchone()
+                if not exists_auto:
+                    c.execute("""
+                        INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at)
+                        VALUES(?,?,?,?,?,?,?,'pending',?)
+                    """, (ph, u.get("branch_id"), u["id"], u["id"], a_title, a_instr, a_prio, now()))
+
         tasks = [dict(r) for r in c.execute("""
             SELECT * FROM employee_tasks
             WHERE pharmacy_id=? AND (assigned_to=? OR assigned_to=0) AND status='pending'
@@ -1177,8 +1256,13 @@ def employee_workspace_summary(c, u):
             "pharmacy_name": p["name"] if p else "Officine",
             "date_display": format_fr_date_long(today),
             "cash_session": cash_info,
+            "expired_count": expired_count,
+            "expiring_30_count": expiring_30_count,
+            "expiring_90_count": expiring_90_count,
             "expiring_count": expiring_count,
             "low_stock_count": low_stock_count,
+            "draft_receipts_count": draft_receipts_count,
+            "pending_requests_count": pending_requests_count,
             "pending_deliveries_count": pending_po,
             "tasks": tasks,
             "notifications": notifs
@@ -1578,6 +1662,20 @@ def review_approval_request(c, u, request_id, decision, review_note=""):
                               (ph, req["branch_id"], lot_id, "adjust", diff, f"Ajustement approuvé #{request_id}", u["id"], now()))
                     if payload.get("count_id"):
                         c.execute("UPDATE inventory_counts SET status='approved' WHERE id=?", (payload["count_id"],))
+            elif decision == "approved" and req["request_type"] == "stock_adjustment":
+                payload = json.loads(req["payload_json"] or "{}")
+                lot_id = int(req["target_id"])
+                delta = int(payload["qty_delta"])
+                lot = c.execute("SELECT qty FROM lots WHERE id=? AND pharmacy_id=?", (lot_id, ph)).fetchone()
+                if lot:
+                    new_qty = max(0, lot["qty"] + delta)
+                    c.execute("UPDATE lots SET qty=? WHERE id=? AND pharmacy_id=?", (new_qty, lot_id, ph))
+                    c.execute("INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts) VALUES(?,?,?,?,?,?,?,?)",
+                              (ph, req["branch_id"], lot_id, "adjust", new_qty - lot["qty"], f"Ajustement ({payload.get('reason_code','')}) #{request_id}", u["id"], now()))
+            elif req["request_type"] == "destruction_pv":
+                pv_id = int(req["target_id"])
+                c.execute("UPDATE destruction_reports SET status=?, approved_by=?, approved_at=? WHERE id=? AND pharmacy_id=?",
+                          (decision, u["id"], now(), pv_id, ph))
 
             c.execute("""
                 UPDATE approval_requests SET status=?, reviewed_by=?, review_note=?, reviewed_at=?
@@ -1878,4 +1976,235 @@ def update_user_details(c, u, user_id, data):
                       (salt, hpw(data["new_password"], salt), user_id, ph))
     audit_pharmacy(c, u, "user_update", {"target_user_id": user_id, "role": data.get("role")})
     return {"status": "ok"}
+
+# --- OUTILS MÉTIER MAGASINIER (COMPLÉMENT 2 - PHASE M2) ---
+
+def submit_stock_adjustment_request(c, u, lot_id, qty_delta, reason_code, note=""):
+    need_pharmacy(c, u, "requests")
+    if reason_code not in ("casse", "vol", "erreur", "perime"):
+        raise Conflict("Motif d'ajustement invalide (casse, vol, erreur ou perime).")
+    delta = int(qty_delta)
+    if delta == 0:
+        raise Conflict("La variation de quantité ne peut pas être nulle.")
+    if not (note or "").strip():
+        raise Conflict("Un motif détaillé est obligatoire pour demander un ajustement de stock.")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        lot = c.execute("""
+            SELECT l.id, l.lot_no, l.qty, d.name as drug_name
+            FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+            WHERE l.id=? AND l.pharmacy_id=?
+        """, (lot_id, ph)).fetchone()
+        if not lot:
+            raise Denied("Lot introuvable.")
+    reason_txt = f"[{reason_code.upper()}] {lot['drug_name']} (Lot {lot['lot_no']}) : {delta:+d} unité(s) — {note.strip()}"
+    rid = submit_approval_request(
+        c, u, "stock_adjustment", lot_id,
+        {"lot_id": lot_id, "qty_delta": delta, "reason_code": reason_code, "note": note.strip()},
+        reason_txt
+    )
+    return {"request_id": rid, "status": "pending"}
+
+def suggest_purchase_orders(c, u):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "purchase_orders")
+    ph = u["pharmacy_id"]
+    today = dt.datetime.now(TZ).date()
+    since_30 = (today - dt.timedelta(days=30)).isoformat()
+    with DB_LOCK:
+        drugs = c.execute("SELECT * FROM drugs WHERE pharmacy_id=? AND (active IS NULL OR active=1) ORDER BY name", (ph,)).fetchall()
+        suggestions = []
+        for d in drugs:
+            sellable_lots = _sellable_lots(c, ph, d["id"], u.get("branch_id"))
+            sellable = sum(l["qty"] for l in sellable_lots)
+            sold_30 = c.execute("""
+                SELECT COALESCE(SUM(sl.qty),0) FROM sale_lines sl
+                JOIN sales s ON s.id=sl.sale_id AND s.pharmacy_id=sl.pharmacy_id
+                WHERE sl.pharmacy_id=? AND sl.drug_id=? AND s.ts>=?
+            """, (ph, d["id"], since_30)).fetchone()[0]
+            min_s = d["min_stock"] or 10
+            target_qty = max(min_s * 2, sold_30)
+            suggested = max(0, target_qty - sellable)
+            if sellable <= min_s or suggested > 0:
+                suggestions.append({
+                    "drug_id": d["id"], "ref": d["ref"], "name": d["name"],
+                    "sellable": sellable, "min_stock": min_s, "sold_30d": sold_30,
+                    "suggested_qty": max(suggested, min_s), "unit_cost": d["purchase_price"] or int((d["price"] or 0) * 0.7)
+                })
+        return suggestions
+
+def create_purchase_order_by_name(c, u, supplier_name, items, notes=""):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "purchase_orders")
+    sup_name = (supplier_name or "").strip() or "Laborex Cameroun"
+    if not items:
+        raise Conflict("Le bon de commande doit contenir au moins un produit.")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        sup = c.execute("SELECT id FROM suppliers WHERE pharmacy_id=? AND LOWER(name)=LOWER(?)", (ph, sup_name)).fetchone()
+        if not sup:
+            sup_id = c.execute("INSERT INTO suppliers(pharmacy_id, name) VALUES(?,?)", (ph, sup_name)).lastrowid
+        else:
+            sup_id = sup["id"]
+        po_no = f"BC-{dt.datetime.now(TZ).strftime('%Y%m%d')}-{secrets.token_hex(2).upper()}"
+        total_amt = sum(int(it["qty"]) * int(it.get("unit_cost", 0)) for it in items)
+        po_id = c.execute("""
+            INSERT INTO purchase_orders(pharmacy_id, branch_id, supplier_id, supplier_name, po_no, status, total_amount, notes, created_by, ts)
+            VALUES(?,?,?,?,?,'approved',?,?,?,?)
+        """, (ph, u.get("branch_id"), sup_id, sup_name, po_no, total_amt, notes, u["id"], now())).lastrowid
+        for it in items:
+            c.execute("""
+                INSERT INTO purchase_order_lines(po_id, pharmacy_id, drug_id, qty_ordered, unit_cost)
+                VALUES(?,?,?,?,?)
+            """, (po_id, ph, int(it["drug_id"]), int(it["qty"]), int(it.get("unit_cost", 0))))
+    audit_pharmacy(c, u, "po_create", {"po_id": po_id, "po_no": po_no, "supplier": sup_name, "total": total_amt})
+    return {"po_id": po_id, "po_no": po_no, "total_amount": total_amt}
+
+def list_purchase_orders(c, u):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "purchase_orders")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        pos = c.execute("""
+            SELECT po.*, COALESCE(NULLIF(po.supplier_name,''), s.name, 'Fournisseur') as sup_label
+            FROM purchase_orders po LEFT JOIN suppliers s ON s.id=po.supplier_id
+            WHERE po.pharmacy_id=? ORDER BY po.id DESC LIMIT 40
+        """, (ph,)).fetchall()
+        out = []
+        for po in pos:
+            d = dict(po)
+            _, _, d["ts_fr"] = format_ts_details(po["ts"])
+            lines = c.execute("""
+                SELECT pol.*, dr.name as drug_name, dr.ref as drug_ref
+                FROM purchase_order_lines pol JOIN drugs dr ON dr.id=pol.drug_id
+                WHERE pol.po_id=? AND pol.pharmacy_id=?
+            """, (po["id"], ph)).fetchall()
+            d["lines"] = [dict(x) for x in lines]
+            out.append(d)
+        return out
+
+def list_destruction_pvs(c, u):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "block")
+    ph = u["pharmacy_id"]
+    today_iso = dt.datetime.now(TZ).date().isoformat()
+    with DB_LOCK:
+        expired_lots = c.execute("""
+            SELECT l.id, l.drug_id, l.lot_no, l.expiry, l.expiry_date, l.qty, l.storage_location,
+                   d.name as drug_name, d.purchase_price
+            FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+            WHERE l.pharmacy_id=? AND l.qty>0 AND (l.expiry_date<? OR l.status IN ('blocked','recalled','damaged'))
+            ORDER BY l.expiry_date ASC
+        """, (ph, today_iso)).fetchall()
+        pvs = c.execute("""
+            SELECT dr.*, u.username as creator_name
+            FROM destruction_reports dr JOIN users u ON u.id=dr.created_by
+            WHERE dr.pharmacy_id=? ORDER BY dr.id DESC LIMIT 30
+        """, (ph,)).fetchall()
+        pv_list = []
+        for p in pvs:
+            d = dict(p)
+            d["items"] = json.loads(p["items_json"] or "[]")
+            _, _, d["created_at_fr"] = format_ts_details(p["created_at"])
+            pv_list.append(d)
+        return {"eligible_lots": [dict(x) for x in expired_lots], "reports": pv_list}
+
+def create_destruction_pv(c, u, lot_ids, notes=""):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "block")
+    if not lot_ids:
+        raise Conflict("Sélectionnez au moins un lot à mettre en quarantaine / détruire.")
+    ph = u["pharmacy_id"]
+    pv_no = f"PV-DEST-{dt.datetime.now(TZ).strftime('%Y%m%d')}-{secrets.token_hex(2).upper()}"
+    items = []
+    total_val = 0
+    with DB_LOCK:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            for lid in lot_ids:
+                lot = c.execute("""
+                    SELECT l.*, d.name as drug_name, d.purchase_price
+                    FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+                    WHERE l.id=? AND l.pharmacy_id=? AND l.qty>0
+                """, (int(lid), ph)).fetchone()
+                if not lot:
+                    continue
+                q = lot["qty"]
+                cost = lot["purchase_price"] or 0
+                val = q * cost
+                total_val += val
+                items.append({"lot_id": lot["id"], "drug_name": lot["drug_name"], "lot_no": lot["lot_no"],
+                              "expiry": lot["expiry"], "qty": q, "unit_cost": cost, "value": val})
+                c.execute("""
+                    INSERT INTO quarantine(lot_id, pharmacy_id, qty) VALUES(?,?,?)
+                    ON CONFLICT(lot_id) DO UPDATE SET qty = quarantine.qty + excluded.qty
+                """, (lot["id"], ph, q))
+                c.execute("UPDATE lots SET qty=0, status='expired' WHERE id=? AND pharmacy_id=?", (lot["id"], ph))
+                c.execute("INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts) VALUES(?,?,?,?,?,?,?,?)",
+                          (ph, u.get("branch_id"), lot["id"], "quarantine", -q, pv_no, u["id"], now()))
+            if not items:
+                raise Conflict("Aucun lot éligible avec quantité > 0.")
+            pv_id = c.execute("""
+                INSERT INTO destruction_reports(pharmacy_id, pv_number, created_by, status, total_purchase_value, items_json, notes, created_at)
+                VALUES(?,?,?,'pending',?,?,?,?)
+            """, (ph, pv_no, u["id"], total_val, json.dumps(items), notes, now())).lastrowid
+            c.execute("""
+                INSERT INTO approval_requests(pharmacy_id, branch_id, user_id, request_type, target_id, payload_json, reason, status, created_at)
+                VALUES(?,?,?,?,?,?,?, 'pending', ?)
+            """, (ph, u.get("branch_id"), u["id"], "destruction_pv", pv_id, json.dumps({"pv_number": pv_no, "total_value": total_val}),
+                  f"Validation PV de destruction {pv_no} ({len(items)} lot(s), valeur achat {total_val} FCFA)", now()))
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
+            raise
+    audit_pharmacy(c, u, "destruction_pv_create", {"pv_id": pv_id, "pv_number": pv_no, "value": total_val})
+    return {"pv_id": pv_id, "pv_number": pv_no, "total_purchase_value": total_val, "items": items}
+
+def list_supplier_returns(c, u):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "receive")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        rows = c.execute("SELECT * FROM supplier_returns WHERE pharmacy_id=? ORDER BY id DESC LIMIT 40", (ph,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["items"] = json.loads(r["items_json"] or "[]")
+            _, _, d["created_at_fr"] = format_ts_details(r["created_at"])
+            out.append(d)
+        return out
+
+def create_supplier_return(c, u, supplier_name, bl_number, items, receipt_id=None):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock"):
+        need_pharmacy(c, u, "receive")
+    if not items:
+        raise Conflict("Ajoutez au moins un produit à retourner.")
+    ph = u["pharmacy_id"]
+    tot = sum(int(it.get("qty", 0)) * int(it.get("unit_cost", 0)) for it in items)
+    with DB_LOCK:
+        rid = c.execute("""
+            INSERT INTO supplier_returns(pharmacy_id, supplier_name, bl_number, receipt_id, items_json, total_amount, credit_note_status, created_by, created_at)
+            VALUES(?,?,?,?,?,?,'expected',?,?)
+        """, (ph, (supplier_name or "").strip() or "Fournisseur", (bl_number or "").strip(), receipt_id, json.dumps(items), tot, u["id"], now())).lastrowid
+        for it in items:
+            if it.get("lot_id") and int(it.get("qty", 0)) > 0:
+                q = int(it["qty"])
+                c.execute("UPDATE lots SET qty=MAX(0, qty-?) WHERE id=? AND pharmacy_id=?", (q, int(it["lot_id"]), ph))
+                c.execute("INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts) VALUES(?,?,?,?,?,?,?,?)",
+                          (ph, u.get("branch_id"), int(it["lot_id"]), "return_supplier", -q, f"Retour fournisseur #{rid}", u["id"], now()))
+    audit_pharmacy(c, u, "supplier_return_create", {"return_id": rid, "total": tot})
+    return {"return_id": rid, "total_amount": tot}
+
+def update_supplier_return_credit(c, u, return_id, status, credit_note_ref=""):
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "stock", "accountant"):
+        need_pharmacy(c, u, "receive")
+    if status not in ("expected", "received", "closed"):
+        raise Conflict("Statut d'avoir invalide.")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        c.execute("UPDATE supplier_returns SET credit_note_status=?, credit_note_ref=? WHERE id=? AND pharmacy_id=?",
+                  (status, (credit_note_ref or "").strip(), return_id, ph))
+    audit_pharmacy(c, u, "supplier_return_credit", {"return_id": return_id, "status": status})
+    return {"status": "ok"}
+
 

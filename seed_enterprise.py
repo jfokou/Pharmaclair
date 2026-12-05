@@ -145,21 +145,36 @@ def seed_enterprise_data(c):
             c.execute("INSERT INTO crm_prospects(sales_rep_id, pharmacy_name, contact_name, phone, city, stage, created_at) VALUES(?, 'Pharmacie du Wouri', 'Dr. Nguema', '+237 691 22 33 44', 'Douala', 'demo_completed', ?)", (rid, now()))
             c.execute("INSERT INTO crm_prospects(sales_rep_id, pharmacy_name, contact_name, phone, city, stage, created_at) VALUES(?, 'Pharmacie des Montagnes', 'Dr. Fotso', '+237 675 44 55 66', 'Bafoussam', 'negotiation', ?)", (rid, now()))
 
-        # Tâches opérationnelles & session caisse démo pour caissier1 (Pharmacie A)
+        # Tâches opérationnelles stock -> magasinier & session caisse démo -> caissier1 (Pharmacie A)
+        caissier1_row = c.execute("SELECT id FROM users WHERE username='caissier1'").fetchone()
+        magasinier_row = c.execute("SELECT id FROM users WHERE username='magasinier'").fetchone()
+        owner_row = c.execute("SELECT id FROM users WHERE username='titulaire'").fetchone()
         if not c.execute("SELECT id FROM employee_tasks WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
-            caissier1_row = c.execute("SELECT id FROM users WHERE username='caissier1'").fetchone()
-            owner_row = c.execute("SELECT id FROM users WHERE username='titulaire'").fetchone()
-            if caissier1_row and owner_row:
-                cid = caissier1_row["id"]
+            if owner_row:
                 oid = owner_row["id"]
+                mid = magasinier_row["id"] if magasinier_row else (caissier1_row["id"] if caissier1_row else oid)
                 c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (ph_a_id, b_a1, cid, oid, "Vérifier les produits proches de la péremption", "Contrôler les rayons et confirmer les quantités physiques.", "high", "pending", now()))
+                          (ph_a_id, b_a1, mid, oid, "Vérifier les produits proches de la péremption", "Contrôler les rayons et confirmer les quantités physiques.", "high", "pending", now()))
                 c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (ph_a_id, b_a1, cid, oid, "Réceptionner une livraison fournisseur", "Livraison Laborex attendue ce matin, vérifier les numéros de lot.", "normal", "pending", now()))
+                          (ph_a_id, b_a1, mid, oid, "Réceptionner une livraison fournisseur", "Livraison Laborex attendue ce matin, vérifier les numéros de lot.", "normal", "pending", now()))
                 c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                          (ph_a_id, b_a1, cid, oid, "Signaler les ruptures de stock", "Faire l'inventaire rapide des produits à stock critique.", "normal", "pending", now()))
-                c.execute("INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, status, opened_at) VALUES(?,?,?, 50000, 'open', ?)",
-                          (ph_a_id, b_a1, cid, now()))
+                          (ph_a_id, b_a1, mid, oid, "Signaler les ruptures de stock", "Faire l'inventaire rapide des produits à stock critique.", "normal", "pending", now()))
+                if caissier1_row:
+                    c.execute("INSERT INTO employee_tasks(pharmacy_id, branch_id, assigned_to, assigned_by, title, instructions, priority, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                              (ph_a_id, b_a1, caissier1_row["id"], oid, "Vérifier le fond de caisse et les encaissements", "Contrôler le tiroir-caisse et rapprocher les paiements Orange Money / MTN MoMo en fin de journée.", "normal", "pending", now()))
+        elif caissier1_row and magasinier_row:
+            # Réassigner les tâches stock démo si elles étaient encore sur caissier1
+            c.execute("""
+                UPDATE employee_tasks SET assigned_to=?
+                WHERE pharmacy_id=? AND assigned_to=? AND title IN (
+                    'Vérifier les produits proches de la péremption',
+                    'Réceptionner une livraison fournisseur',
+                    'Signaler les ruptures de stock'
+                )
+            """, (magasinier_row["id"], ph_a_id, caissier1_row["id"]))
+        if caissier1_row and not c.execute("SELECT id FROM cash_sessions WHERE pharmacy_id=? AND user_id=?", (ph_a_id, caissier1_row["id"])).fetchone():
+            c.execute("INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, status, opened_at) VALUES(?,?,?, 50000, 'open', ?)",
+                      (ph_a_id, b_a1, caissier1_row["id"], now()))
 
         # Données réalistes supplémentaires uniquement en DEMO_MODE (80 produits camerounais, 20 clients, assurances)
         import os
