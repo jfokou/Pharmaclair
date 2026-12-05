@@ -337,36 +337,142 @@ def seed_demo_catalog(c):
                         c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
                                   (ph_a_id, b_a1, did, f"LT-CM-{idx}B", "2028-03", parse_expiry("2028-03").isoformat(), 30, cost))
 
-            # 3 mois d'historique de ventes réalistes (Douala : ~90 ventes/jour, CA mensuel ~12-18M FCFA, résultat net positif)
+            # Mise à jour plan SYSCOHADA démo si ancienne valeur 628100 (Gardiennage) présente
+            ph_sysc_row = c.execute("SELECT syscohada_accounts_json FROM pharmacies WHERE id=?", (ph_a_id,)).fetchone()
+            if ph_sysc_row and ph_sysc_row["syscohada_accounts_json"]:
+                try:
+                    sysc_d = _json.loads(ph_sysc_row["syscohada_accounts_json"])
+                    changed_sysc = False
+                    if sysc_d.get("Gardiennage") == "628100":
+                        sysc_d["Gardiennage"] = "637000"
+                        changed_sysc = True
+                    if sysc_d.get("Internet") == "628300":
+                        sysc_d["Internet"] = "628800"
+                        changed_sysc = True
+                    if changed_sysc:
+                        c.execute("UPDATE pharmacies SET syscohada_accounts_json=? WHERE id=?", (_json.dumps(sysc_d), ph_a_id))
+                except Exception:
+                    pass
+
+            # 3 mois d'historique de ventes réalistes + mouvements de stock FEFO + réceptions + clôtures
             now_dt = dt.datetime.now(TZ)
             today_d = now_dt.date()
             cur_month_sales = c.execute(
                 "SELECT COUNT(*) FROM sales WHERE pharmacy_id=? AND substr(ts,1,7)=?",
                 (ph_a_id, today_d.strftime("%Y-%m"))
             ).fetchone()[0]
-            if cur_month_sales < 100:
+            rec_cnt = c.execute("SELECT COUNT(*) FROM goods_receipts WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0]
+            closed_cnt = c.execute("SELECT COUNT(*) FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,)).fetchone()[0]
+            if cur_month_sales < 100 or rec_cnt < 15 or closed_cnt < 10:
                 c.execute("DELETE FROM sale_lines WHERE pharmacy_id=? AND sale_id IN (SELECT id FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%')", (ph_a_id, ph_a_id))
                 c.execute("DELETE FROM sales WHERE pharmacy_id=? AND idem LIKE 'DEMO-SALE-%'", (ph_a_id,))
+                c.execute("DELETE FROM goods_receipts WHERE pharmacy_id=? AND (bl_number LIKE 'BL-LAB-%' OR bl_number LIKE 'BL-UBI-%' OR bl_number LIKE 'BL-CEN-%')", (ph_a_id,))
+                c.execute("DELETE FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,))
+
+                # Réinitialiser les lots du catalogue démo (LT-CM-*) à leur stock initial propre avant simulation
+                for lr in c.execute("SELECT id, lot_no FROM lots WHERE pharmacy_id=? AND lot_no LIKE 'LT-CM-%'", (ph_a_id,)).fetchall():
+                    lno = lr["lot_no"]
+                    if lno.endswith("B"):
+                        base_q = 30
+                    else:
+                        try:
+                            idx_num = int(lno.replace("LT-CM-", "").rstrip("A"))
+                        except Exception:
+                            idx_num = 10
+                        if idx_num % 11 == 0:
+                            base_q = 6
+                        elif idx_num % 7 == 0:
+                            base_q = 18
+                        elif idx_num % 5 == 0:
+                            base_q = 25
+                        elif idx_num % 6 == 0:
+                            base_q = 4
+                        else:
+                            base_q = 45
+                    c.execute("UPDATE lots SET qty=? WHERE id=?", (base_q, lr["id"]))
+
                 exempt_drugs = list(c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND (vat_regime IS NULL OR vat_regime='exempt')", (ph_a_id,)).fetchall())
-                tax_drugs = list(c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND vat_regime='taxable'", (ph_a_id,)).fetchall())
-                all_free = exempt_drugs + tax_drugs
+                tax_drugs_all = list(c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' AND vat_regime='taxable'", (ph_a_id,)).fetchall())
+                tax_drugs = [d for d in tax_drugs_all if (d["price"] or 0) <= 9000] or tax_drugs_all
                 cust_ids = [r["id"] for r in c.execute("SELECT id FROM customers WHERE pharmacy_id=?", (ph_a_id,)).fetchall()]
                 cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
-                lot_map = {}
-                for lr in c.execute("SELECT drug_id, id FROM lots WHERE pharmacy_id=?", (ph_a_id,)).fetchall():
-                    lot_map.setdefault(lr["drug_id"], lr["id"])
+                uid_rec = magasinier_row["id"] if magasinier_row else (owner_row["id"] if owner_row else 1)
 
-                # Répartition : 55% cash, 15% OM, 12% MoMo, 12% tiers_payant, 6% card (sur 100 slots)
-                method_pool = (
-                    ["cash"] * 55 + ["orange_money"] * 15 + ["mtn_momo"] * 12 + ["tiers_payant"] * 12 + ["card"] * 6
-                )
+                # Charger tous les lots vendables en mémoire par drug_id (FEFO)
+                drug_lots = {}
+                healthy_lot_by_drug = {}
+                today_iso = today_d.isoformat()
+                for lr in c.execute("""
+                    SELECT id, drug_id, qty, purchase_cost, expiry_date
+                    FROM lots
+                    WHERE pharmacy_id=? AND status='ok' AND expiry_date>=?
+                    ORDER BY expiry_date ASC, id ASC
+                """, (ph_a_id, today_iso)).fetchall():
+                    entry = {"id": lr["id"], "drug_id": lr["drug_id"], "qty": int(lr["qty"] or 0), "cost": int(lr["purchase_cost"] or 0), "expiry_date": lr["expiry_date"]}
+                    drug_lots.setdefault(lr["drug_id"], []).append(entry)
+                    healthy_lot_by_drug[lr["drug_id"]] = entry  # dernier lot (échéance la plus lointaine) pour réceptions
+
+                suppliers = ["Laborex Cameroun", "UbiPharm Cameroun", "CENAME"]
+                reception_days = set(range(58, 0, -3))  # 20 réceptions (~2.3 / semaine)
+                rec_seq = 0
                 sale_seq = 0
                 cur_hour_max = max(8, min(21, now_dt.hour))
+
+                def _avail_qty(did):
+                    return sum(max(0, l["qty"]) for l in drug_lots.get(did, []))
+
+                def _consume_fefo(did, need_q, fallback_cost):
+                    rem = need_q
+                    used = []
+                    for l in drug_lots.get(did, []):
+                        if rem <= 0:
+                            break
+                        if l["qty"] > 0:
+                            take = min(l["qty"], rem)
+                            l["qty"] -= take
+                            rem -= take
+                            used.append((l["id"], take, l["cost"] or fallback_cost))
+                    return used, rem
+
                 c.execute("BEGIN IMMEDIATE")
                 try:
                     for days_ago in range(60, -1, -1):
                         s_day = today_d - dt.timedelta(days=days_ago)
+                        # Réapprovisionnement planifié 2-3x/semaine avant les ventes du jour
+                        if days_ago in reception_days:
+                            rec_seq += 1
+                            sup_n = suppliers[rec_seq % len(suppliers)]
+                            rec_total = 0
+                            rec_items = []
+                            for did, target_lot in healthy_lot_by_drug.items():
+                                cur_q = _avail_qty(did)
+                                if cur_q < 95:
+                                    add_q = 85 if cur_q < 40 else 60
+                                    target_lot["qty"] += add_q
+                                    uc = target_lot["cost"] or 1000
+                                    rec_total += add_q * uc
+                                    rec_items.append({"drug_id": did, "lot_id": target_lot["id"], "qty": add_q, "unit_cost": uc})
+                            if rec_total > 0:
+                                r_ts = f"{s_day.isoformat()}T09:15:00+01:00"
+                                bl_pfx = "LAB" if "Laborex" in sup_n else ("UBI" if "UbiPharm" in sup_n else "CEN")
+                                c.execute("""
+                                    INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
+                                    VALUES(?,?,?,?,?,?, 'accepted', ?, ?, ?)
+                                """, (ph_a_id, b_a1, sup_n, f"BL-{bl_pfx}-2026-{rec_seq:02d}", f"FA-{bl_pfx}-{rec_seq:02d}",
+                                      rec_total, uid_rec, _json.dumps(rec_items[:15]), r_ts))
+
                         n_day = 28 if days_ago == 0 else 88
+                        if days_ago == 0:
+                            day_methods = ["cash"] * 15 + ["orange_money"] * 4 + ["mtn_momo"] * 4 + ["tiers_payant"] * 3 + ["card"] * 2
+                        else:
+                            day_methods = ["cash"] * 48 + ["orange_money"] * 13 + ["mtn_momo"] * 11 + ["tiers_payant"] * 11 + ["card"] * 5
+
+                        day_cash_in = 0
+                        day_om = 0
+                        day_momo = 0
+                        day_card = 0
+                        day_ins = 0
+
                         for j in range(n_day):
                             sale_seq += 1
                             if days_ago == 0:
@@ -376,23 +482,47 @@ def seed_demo_catalog(c):
                             mm = (j * 17 + days_ago * 7) % 60
                             s_ts = f"{s_day.isoformat()}T{hh:02d}:{mm:02d}:00+01:00"
 
-                            n_lines = 1 + (sale_seq % 3)
+                            n_lines = 2 + (sale_seq % 3)
                             tot, tot_cost, vat_amt = 0, 0, 0
                             line_buf = []
                             for li in range(n_lines):
-                                idx_d = (sale_seq * 7 + li * 13) % len(all_free)
-                                dr = tax_drugs[(sale_seq + li) % len(tax_drugs)] if (tax_drugs and (sale_seq + li) % 5 == 0) else all_free[idx_d]
-                                qty = 1 + ((sale_seq + li) % 2)
-                                l_tot = dr["price"] * qty
-                                ucost = dr["purchase_price"] or int(dr["price"] * 0.7)
+                                is_tax_pick = bool(tax_drugs) and ((sale_seq + li) % 5 == 0)
+                                pool = tax_drugs if is_tax_pick else exempt_drugs
+                                if not pool:
+                                    pool = exempt_drugs or tax_drugs
+                                base_idx = (sale_seq * 7 + li * 13) % len(pool)
+                                dr = None
+                                for step in range(len(pool)):
+                                    cand = pool[(base_idx + step) % len(pool)]
+                                    if _avail_qty(cand["id"]) >= 1:
+                                        dr = cand
+                                        break
+                                if not dr:
+                                    continue
+                                avail = _avail_qty(dr["id"])
+                                qty = min(avail, 1 + ((sale_seq + li) % 3))
+                                if qty <= 0:
+                                    continue
+                                ucost_def = dr["purchase_price"] or int(dr["price"] * 0.7)
+                                used_lots, rem = _consume_fefo(dr["id"], qty, ucost_def)
+                                actual_qty = qty - rem
+                                if actual_qty <= 0:
+                                    continue
                                 vreg = dr["vat_regime"] or "exempt"
-                                if vreg == "taxable":
-                                    vat_amt += int(round(l_tot * 19.25 / 119.25))
-                                tot += l_tot
-                                tot_cost += ucost * qty
-                                line_buf.append((dr["id"], lot_map.get(dr["id"], 1), qty, dr["price"], ucost, vreg, dr["name"]))
+                                for lid_u, q_u, uc_u in used_lots:
+                                    l_tot = dr["price"] * q_u
+                                    if vreg == "taxable":
+                                        vat_amt += int(round(l_tot * 19.25 / 119.25))
+                                    tot += l_tot
+                                    tot_cost += uc_u * q_u
+                                    line_buf.append((dr["id"], lid_u, q_u, dr["price"], uc_u, vreg, dr["name"]))
 
-                            meth = method_pool[sale_seq % len(method_pool)]
+                            if not line_buf:
+                                continue
+
+                            # Distribution répartie sur la journée
+                            m_idx = (j * 37) % len(day_methods)
+                            meth = day_methods[m_idx]
                             is_tp = (meth == "tiers_payant" and bool(ins_rows))
                             if not is_tp and meth == "tiers_payant":
                                 meth = "cash"
@@ -403,6 +533,18 @@ def seed_demo_catalog(c):
                             ins_billed = 1 if (is_tp and (ins_paid or days_ago > 7)) else 0
                             ins_ref = f"VIR-{s_day.strftime('%m%d')}-{sale_seq}" if ins_paid else ""
                             ins_pdate = (s_day + dt.timedelta(days=10)).isoformat() if ins_paid else ""
+
+                            if meth == "cash":
+                                day_cash_in += pat_part
+                            elif meth == "orange_money":
+                                day_om += pat_part
+                            elif meth == "mtn_momo":
+                                day_momo += pat_part
+                            elif meth == "card":
+                                day_card += pat_part
+                            elif meth == "tiers_payant":
+                                day_cash_in += pat_part
+                                day_ins += ins_part
 
                             sid_sale = c.execute("""
                                 INSERT INTO sales(pharmacy_id, branch_id, receipt_no, idem, total, total_cost, method, paid, change,
@@ -415,14 +557,39 @@ def seed_demo_catalog(c):
                             for d_id, l_id, q_l, pr_l, uc_l, vr_l, nm_l in line_buf:
                                 c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, vat_regime, label) VALUES(?,?,?,?,?,?,?,?,?)",
                                           (sid_sale, ph_a_id, d_id, l_id, q_l, pr_l, uc_l, vr_l, nm_l))
+
+                        # Clôtures de caisse calculées sur les ventes réelles des 14 derniers jours
+                        if 1 <= days_ago <= 14:
+                            op_b = 50000
+                            exp_c = op_b + day_cash_in
+                            discrepancies = {
+                                1: (-1500, "Erreur de rendu monnaie tranche 500 FCFA"),
+                                2: (-1000, "Billet 1 000 FCFA manquant au comptage"),
+                                4: (500, "Excédent caisse (arrondi rendu client)")
+                            }
+                            diff_c, comm = discrepancies.get(days_ago, (0, "RAS — Journée conforme"))
+                            cnt_c = exp_c + diff_c
+                            c_day = s_day.isoformat()
+                            c.execute("""
+                                INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, counted_cash, expected_cash, diff_cash,
+                                                          declared_om, declared_momo, declared_card, declared_insurance, status, comments, opened_at, closed_at)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?, 'closed', ?, ?, ?)
+                            """, (ph_a_id, b_a1, cid_user, op_b, cnt_c, exp_c, diff_c, day_om, day_momo, day_card, day_ins, comm,
+                                  f"{c_day}T08:00:00+01:00", f"{c_day}T21:05:00+01:00"))
+
+                    # Persister les quantités finales des lots après mouvements FEFO + réceptions
+                    for l_list in drug_lots.values():
+                        for l in l_list:
+                            c.execute("UPDATE lots SET qty=? WHERE id=?", (l["qty"], l["id"]))
                     c.execute("COMMIT")
                 except Exception:
                     c.execute("ROLLBACK")
                     raise
 
-            # Charges mensuelles avec libellés exacts de la liste
+            # Charges mensuelles datées à partir du 01/10/2026 avec libellés exacts
             c.execute("UPDATE expenses SET category='Électricité / ENEO' WHERE pharmacy_id=? AND category='ENEO / Électricité'", (ph_a_id,))
             c.execute("UPDATE expenses SET category='Carburant groupe' WHERE pharmacy_id=? AND category='Groupe électrogène'", (ph_a_id,))
+            c.execute("UPDATE expenses SET start_date='2026-10-01', ts='2026-10-01T08:00:00+01:00' WHERE pharmacy_id=? AND frequency='mensuelle'", (ph_a_id,))
             if c.execute("SELECT COUNT(*) FROM expenses WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 4:
                 uid_exp = owner_row["id"] if owner_row else 1
                 demo_exps = [
@@ -432,43 +599,8 @@ def seed_demo_catalog(c):
                     (45000, "Carburant groupe", "Carburant et entretien groupe", "mensuelle"),
                 ]
                 for amt, cat, desc, freq in demo_exps:
-                    c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, ts) VALUES(?,?,?,?,?,?,?,?)",
-                              (ph_a_id, b_a1, uid_exp, amt, cat, desc, freq, now()))
-
-            # Réceptions hebdomadaires cohérentes avec le volume des ventes
-            if c.execute("SELECT COUNT(*) FROM goods_receipts WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 4:
-                uid_rec = magasinier_row["id"] if magasinier_row else (owner_row["id"] if owner_row else 1)
-                rec_defs = [
-                    ("Laborex Cameroun", "BL-LAB-2026-01", "FA-LAB-01", 2450000, 45),
-                    ("UbiPharm Cameroun", "BL-UBI-2026-02", "FA-UBI-02", 1890000, 32),
-                    ("CENAME", "BL-CEN-2026-03", "FA-CEN-03", 1250000, 20),
-                    ("Laborex Cameroun", "BL-LAB-2026-04", "FA-LAB-04", 2780000, 12),
-                    ("UbiPharm Cameroun", "BL-UBI-2026-05", "FA-UBI-05", 1950000, 4),
-                ]
-                for sup_n, bl_n, inv_n, tot_r, d_ago in rec_defs:
-                    r_ts = (today_d - dt.timedelta(days=d_ago)).isoformat() + "T10:15:00+01:00"
-                    c.execute("""
-                        INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
-                        VALUES(?,?,?,?,?,?, 'accepted', ?, '[]', ?)
-                    """, (ph_a_id, b_a1, sup_n, bl_n, inv_n, tot_r, uid_rec, r_ts))
-
-            # Clôtures de caisse historiques cohérentes (même source cash_sessions) dont 1 avec écart -1 500 FCFA ce mois
-            closed_cnt = c.execute("SELECT COUNT(*) FROM cash_sessions WHERE pharmacy_id=? AND status='closed'", (ph_a_id,)).fetchone()[0]
-            if closed_cnt < 3:
-                cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
-                closings_defs = [
-                    (5, 50000, 285000, 285000, 0, 62000, 48000, 22000, 35000, "RAS — Journée conforme"),
-                    (3, 50000, 312000, 312000, 0, 74000, 51000, 18000, 41000, "RAS — Caisse équilibrée"),
-                    (1, 50000, 298500, 300000, -1500, 68000, 45000, 24000, 38000, "Erreur de rendu monnaie tranche 500 FCFA"),
-                ]
-                for d_ago, op_b, cnt_c, exp_c, diff_c, d_om, d_momo, d_card, d_tp, comm in closings_defs:
-                    c_day = (today_d - dt.timedelta(days=d_ago)).isoformat()
-                    c.execute("""
-                        INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, counted_cash, expected_cash, diff_cash,
-                                                  declared_om, declared_momo, declared_card, declared_insurance, status, comments, opened_at, closed_at)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?, 'closed', ?, ?, ?)
-                    """, (ph_a_id, b_a1, cid_user, op_b, cnt_c, exp_c, diff_c, d_om, d_momo, d_card, d_tp, comm,
-                          f"{c_day}T08:00:00+01:00", f"{c_day}T21:05:00+01:00"))
+                    c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, start_date, end_date, ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                              (ph_a_id, b_a1, uid_exp, amt, cat, desc, freq, "2026-10-01", "", "2026-10-01T08:00:00+01:00"))
 
             if not c.execute("SELECT id FROM approval_requests WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
                 first_lot = c.execute("SELECT id FROM lots WHERE pharmacy_id=? LIMIT 1", (ph_a_id,)).fetchone()

@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v9';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v10';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -757,9 +757,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <p style="font-size:0.9rem; color:var(--text-muted); margin-top:0.2rem;">Suivi financier, TVA, créances assurances et clôtures de caisse</p>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card" style="cursor:pointer;" onclick="loadSalesView()"><div class="kpi-label">CA du mois</div><div class="kpi-val">${fmtFCFA(d.month_revenue)}</div><div class="kpi-sub">vs mois préc. (${fmtFCFA(d.prev_month_revenue)}) : ${diffPct >= 0 ? '+' : ''}${diffPct} %</div></div>
+          <div class="kpi-card" style="cursor:pointer;" onclick="loadSalesView()"><div class="kpi-label">CA du mois</div><div class="kpi-val">${fmtFCFA(d.month_revenue)}</div><div class="kpi-sub">vs même période le mois dernier (${fmtFCFA(d.prev_month_revenue)}) : ${diffPct >= 0 ? '+' : ''}${diffPct} %</div></div>
           <div class="kpi-card sec" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Marge brute</div><div class="kpi-val">${d.gross_margin_pct} %</div><div class="kpi-sub">TVA collectée : ${fmtFCFA(d.vat_collected)}</div></div>
-          <div class="kpi-card acc" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Charges du mois</div><div class="kpi-val">${fmtFCFA(d.month_expenses)}</div><div class="kpi-sub">Résultat net : ${fmtFCFA(d.month_net_profit)}</div></div>
+          <div class="kpi-card acc" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Charges du mois</div><div class="kpi-val">${fmtFCFA(d.month_expenses)}</div><div class="kpi-sub">Résultat net : ${fmtFCFA(d.month_net_profit)} · ${d.expense_rule_label || 'Charges du mois imputées en totalité'}</div></div>
           <div class="kpi-card dng" style="cursor:pointer;" onclick="loadInsurancesView()"><div class="kpi-label">Créances assurances</div><div class="kpi-val">${fmtFCFA(d.receivables_total)}</div><div class="kpi-sub">${d.receivables_count} dossier(s) en attente</div></div>
           <div class="kpi-card" style="cursor:pointer;" onclick="loadCashClosingsHistoryView()"><div class="kpi-label">Écarts de caisse (mois)</div><div class="kpi-val">${fmtFCFA(d.cash_discrepancies_abs)}</div><div class="kpi-sub">${d.cash_discrepancies_count} clôture(s) avec écart</div></div>
           <div class="kpi-card sec"><div class="kpi-label">Valeur du stock (achat)</div><div class="kpi-val">${fmtFCFA(d.inventory_valuation)}</div><div class="kpi-sub">CA taxable : ${fmtFCFA(d.taxable_revenue)}</div></div>
@@ -1713,7 +1713,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="card-title"><h2>Tableau de bord Direction (${s.today_date})</h2></div>
         ${cogsWarning}
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires du jour</div><div class="kpi-val">${fmtFCFA(s.total_revenue_today)}</div><div class="kpi-sub">${s.trend_pct} % vs hier</div></div>
+          <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires du jour</div><div class="kpi-val">${fmtFCFA(s.total_revenue_today)}</div><div class="kpi-sub">CA mois : ${fmtFCFA(s.month_revenue || 0)} (${s.trend_pct >= 0 ? '+' : ''}${s.trend_pct} % vs même période le mois dernier)</div></div>
           <div class="kpi-card sec"><div class="kpi-label">Marge brute réelle</div><div class="kpi-val">${fmtFCFA(s.estimated_profit)}</div><div class="kpi-sub">${s.incomplete_cost_data ? "Partielle (coûts manquants)" : "Basé sur coût d'achat des lots"}</div></div>
           <div class="kpi-card acc"><div class="kpi-label">Transactions</div><div class="kpi-val">${s.count_sales_today}</div><div class="kpi-sub">Panier moyen : ${fmtFCFA(s.avg_basket_today)}</div></div>
           <div class="kpi-card dng"><div class="kpi-label">Lots à risque (≤ 3 mois)</div><div class="kpi-val">${s.expiring_count}</div><div class="kpi-sub">Stock faible : ${s.low_stock_count}</div></div>
@@ -2713,7 +2713,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="kpi-grid">
             <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-val">${fmtFCFA(f.total_revenue)}</div><div class="kpi-sub">Exonéré : ${fmtFCFA(f.exempt_revenue)} • Taxable : ${fmtFCFA(f.taxable_revenue)}</div></div>
             <div class="kpi-card sec"><div class="kpi-label">Coût d'achat produits vendus</div><div class="kpi-val">${fmtFCFA(f.cogs)}</div><div class="kpi-sub">TVA collectée (${f.vat_rate}%) : ${fmtFCFA(f.vat_collected)}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Marge brute (${f.gross_margin_pct} %)</div><div class="kpi-val">${fmtFCFA(f.gross_profit)}</div><div class="kpi-sub">Charges déduites : ${fmtFCFA(f.operating_expenses)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Marge brute (${f.gross_margin_pct} %)</div><div class="kpi-val">${fmtFCFA(f.gross_profit)}</div><div class="kpi-sub">Charges déduites : ${fmtFCFA(f.operating_expenses)} · <i>${f.expense_rule_label || ''}</i></div></div>
             <div class="kpi-card dng"><div class="kpi-label">Résultat net</div><div class="kpi-val">${fmtFCFA(f.net_profit)}</div><div class="kpi-sub">Valeur stock achat : ${fmtFCFA(f.inventory_valuation)}</div></div>
           </div>
         </div>
@@ -2722,28 +2722,31 @@ HTML_PAGE = """<!DOCTYPE html>
             <span>Charges d'Exploitation</span>
             <a class="btn btn-secondary btn-sm" href="/api/finance/export?kind=expenses">📥 Export Charges CSV</a>
           </div>
-          <form onsubmit="submitExpense(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem; margin-bottom:1rem;">
-            <select id="exp-cat">
+          <form onsubmit="submitExpense(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr 1fr 1fr auto; gap:0.5rem; margin-bottom:1rem; align-items:end;">
+            <div><label style="font-size:0.75rem;">Catégorie</label><select id="exp-cat">
               <option value="Loyer">Loyer</option>
               <option value="Salaires">Salaires</option>
-              <option value="ENEO / Électricité">Électricité / ENEO</option>
-              <option value="Groupe électrogène">Carburant groupe</option>
+              <option value="Électricité / ENEO">Électricité / ENEO</option>
+              <option value="Carburant groupe">Carburant groupe</option>
               <option value="Gardiennage">Gardiennage</option>
               <option value="Internet">Internet</option>
-              <option value="Logiciel">Abonnement logiciel</option>
+              <option value="Abonnement logiciel">Abonnement logiciel</option>
               <option value="Impôts & taxes">Impôts & taxes</option>
               <option value="Autres">Autres charges</option>
-            </select>
-            <select id="exp-freq"><option value="ponctuelle">Ponctuelle</option><option value="mensuelle">Mensuelle</option></select>
-            <input type="number" id="exp-amt" placeholder="Montant FCFA" min="1" required>
-            <input id="exp-desc" placeholder="Libellé" required>
+            </select></div>
+            <div><label style="font-size:0.75rem;">Fréquence</label><select id="exp-freq"><option value="ponctuelle">Ponctuelle</option><option value="mensuelle">Mensuelle</option></select></div>
+            <div><label style="font-size:0.75rem;">Début</label><input type="date" id="exp-start" value="${new Date().toISOString().slice(0,10)}"></div>
+            <div><label style="font-size:0.75rem;">Fin (optionnel)</label><input type="date" id="exp-end"></div>
+            <div><label style="font-size:0.75rem;">Montant FCFA</label><input type="number" id="exp-amt" placeholder="Montant FCFA" min="1" required></div>
+            <div><label style="font-size:0.75rem;">Libellé</label><input id="exp-desc" placeholder="Libellé" required></div>
             <button type="submit" class="btn btn-primary">Enregistrer</button>
           </form>
           <table>
-            <thead><tr><th>Date</th><th>Catégorie</th><th>Libellé</th><th>Fréquence</th><th>Montant</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Début / Date</th><th>Fin</th><th>Catégorie</th><th>Libellé</th><th>Fréquence</th><th>Montant</th><th>Actions</th></tr></thead>
             <tbody>${EXPENSES_CACHE.map(e => `
               <tr>
-                <td>${e.date_fr || fmtDateFR(e.ts)}</td>
+                <td>${e.start_date ? fmtDateFR(e.start_date) : (e.date_fr || fmtDateFR(e.ts))}</td>
+                <td>${e.end_date ? fmtDateFR(e.end_date) : '-'}</td>
                 <td><b>${e.category}</b></td>
                 <td>${e.description || '-'}</td>
                 <td>${(e.frequency||'').toLowerCase()==='mensuelle'?'Mensuelle':'Ponctuelle'}</td>
@@ -2753,7 +2756,7 @@ HTML_PAGE = """<!DOCTYPE html>
                   <button class="btn btn-danger btn-sm" onclick="deleteExpense(${e.id})">Supprimer</button>
                 </td>
               </tr>
-            `).join('') || '<tr><td colspan="6">Aucune charge enregistrée.</td></tr>'}</tbody>
+            `).join('') || '<tr><td colspan="7">Aucune charge enregistrée.</td></tr>'}</tbody>
           </table>
         </div>
       `;
@@ -2775,6 +2778,10 @@ HTML_PAGE = """<!DOCTYPE html>
           <div><label>Catégorie</label><input id="ee-cat" value="${(e.category||'').replace(/"/g,'&quot;')}" required></div>
           <div><label>Libellé</label><input id="ee-desc" value="${(e.description||'').replace(/"/g,'&quot;')}" required></div>
           <div><label>Fréquence</label><select id="ee-freq"><option value="ponctuelle" ${e.frequency==='ponctuelle'?'selected':''}>Ponctuelle</option><option value="mensuelle" ${e.frequency==='mensuelle'?'selected':''}>Mensuelle</option></select></div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem;">
+            <div><label>Date de début</label><input type="date" id="ee-start" value="${(e.start_date||e.ts||'').slice(0,10)}"></div>
+            <div><label>Date de fin (optionnel)</label><input type="date" id="ee-end" value="${(e.end_date||'').slice(0,10)}"></div>
+          </div>
           <div><label>Montant (FCFA)</label><input type="number" id="ee-amt" value="${e.amount}" min="1" required></div>
           <button type="submit" class="btn btn-primary">Enregistrer</button>
         </form>
@@ -2787,6 +2794,8 @@ HTML_PAGE = """<!DOCTYPE html>
         category: document.getElementById('ee-cat').value.trim(),
         description: document.getElementById('ee-desc').value.trim(),
         frequency: document.getElementById('ee-freq').value,
+        start_date: document.getElementById('ee-start').value || null,
+        end_date: document.getElementById('ee-end').value || '',
         amount: parseInt(document.getElementById('ee-amt').value)
       });
       document.getElementById('info-modal').style.display = 'none';
@@ -2803,6 +2812,8 @@ HTML_PAGE = """<!DOCTYPE html>
       await api('/api/expenses/create', 'POST', {
         category: document.getElementById('exp-cat').value,
         frequency: document.getElementById('exp-freq').value,
+        start_date: document.getElementById('exp-start').value || null,
+        end_date: document.getElementById('exp-end').value || '',
         amount: parseInt(document.getElementById('exp-amt').value),
         description: document.getElementById('exp-desc').value
       });
@@ -2928,7 +2939,10 @@ HTML_PAGE = """<!DOCTYPE html>
               </label>
             </div>
             <div style="margin-bottom:1rem; padding:0.75rem; background:#f8fafc; border-radius:8px;">
-              <div style="font-weight:700; font-size:0.88rem; margin-bottom:0.5rem;">Plan de comptes SYSCOHADA (paramétrable)</div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                <span style="font-weight:700; font-size:0.88rem;">Plan de comptes SYSCOHADA (paramétrable)</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="resetSyscohadaDefaults()">Réinitialiser les comptes par défaut</button>
+              </div>
               <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:0.5rem; font-size:0.8rem;">
                 ${Object.entries(s.syscohada_accounts || {}).map(([k, v]) => `
                   <div><label>${k}</label><input class="sysc-inp" data-key="${k}" value="${v}"></div>
@@ -2938,6 +2952,14 @@ HTML_PAGE = """<!DOCTYPE html>
             <button type="submit" class="btn btn-primary" style="width:100%;">Enregistrer les paramètres</button>
           </form>
         </div>`;
+      window._SYSCOHADA_DEFAULTS = s.syscohada_defaults || {};
+    }
+    function resetSyscohadaDefaults() {
+      const defs = window._SYSCOHADA_DEFAULTS || {};
+      document.querySelectorAll('.sysc-inp').forEach(inp => {
+        if (defs[inp.dataset.key]) inp.value = defs[inp.dataset.key];
+      });
+      showToast('Comptes SYSCOHADA réinitialisés (cliquez sur Enregistrer).', 'info');
     }
     async function saveSet(e) {
       e.preventDefault();
@@ -3216,11 +3238,14 @@ def make_handler(c):
                     ), "text/csv; charset=utf-8")
                 if method == "POST" and path == "/api/expenses/create":
                     return self._send(200, {"expense_id": pharmacy_ops.record_expense(
-                        c, u, int(body["amount"]), body.get("category", "autres"), body.get("description", ""), body.get("frequency", "ponctuelle")
+                        c, u, int(body["amount"]), body.get("category", "autres"), body.get("description", ""),
+                        body.get("frequency", "ponctuelle"), body.get("start_date"), body.get("end_date")
                     )})
                 if method == "POST" and path == "/api/expenses/update":
                     return self._send(200, pharmacy_ops.update_expense(
-                        c, u, int(body["expense_id"]), int(body["amount"]), body.get("category", "autres"), body.get("description", ""), body.get("frequency", "ponctuelle")
+                        c, u, int(body["expense_id"]), int(body["amount"]), body.get("category", "autres"),
+                        body.get("description", ""), body.get("frequency", "ponctuelle"),
+                        body.get("start_date"), body.get("end_date")
                     ))
                 if method == "POST" and path == "/api/expenses/delete":
                     return self._send(200, pharmacy_ops.delete_expense(c, u, int(body["expense_id"])))

@@ -755,6 +755,8 @@ def run_migrations(c):
         _add_col_if_missing(c, "prescriptions", "photo_data", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "pharmacies", "syscohada_accounts_json", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "expenses", "payment_method", "TEXT DEFAULT 'cash'")
+        _add_col_if_missing(c, "expenses", "start_date", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "expenses", "end_date", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "sales", "insurer_billed", "INT DEFAULT 0")
         _add_col_if_missing(c, "sales", "insurer_paid_ref", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "sales", "insurer_paid_date", "TEXT DEFAULT ''")

@@ -632,14 +632,19 @@ def perform_cash_closing(c, u, initial_cash, counted_cash):
         "status": "balanced" if diff_cash == 0 else ("surplus" if diff_cash > 0 else "shortage")
     }
 
-def record_expense(c, u, amount, category, description, frequency="ponctuelle"):
+def record_expense(c, u, amount, category, description, frequency="ponctuelle", start_date=None, end_date=None):
     need_pharmacy(c, u, "expenses")
     if amount <= 0:
         raise Conflict("Montant invalide")
+    ts_now = now()
+    s_date = (start_date or ts_now)[:10]
+    e_date = (end_date or "")[:10]
     with DB_LOCK:
-        eid = c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, ts) VALUES(?,?,?,?,?,?,?,?)",
-                        (u["pharmacy_id"], u.get("branch_id"), u["id"], int(amount), category, description, frequency, now())).lastrowid
-    audit_pharmacy(c, u, "expense_create", {"amount": amount, "category": category, "desc": description, "frequency": frequency})
+        eid = c.execute(
+            "INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, start_date, end_date, ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (u["pharmacy_id"], u.get("branch_id"), u["id"], int(amount), category, description, frequency, s_date, e_date, ts_now)
+        ).lastrowid
+    audit_pharmacy(c, u, "expense_create", {"amount": amount, "category": category, "desc": description, "frequency": frequency, "start_date": s_date, "end_date": e_date})
     return eid
 
 def list_expenses(c, u):
@@ -649,11 +654,13 @@ def list_expenses(c, u):
         out = []
         for r in rows:
             d = dict(r)
+            d["start_date"] = (d.get("start_date") or d.get("ts") or "")[:10]
+            d["end_date"] = (d.get("end_date") or "")[:10]
             d["date_fr"], _, d["ts_fr"] = format_ts_details(r["ts"])
             out.append(d)
         return out
 
-def update_expense(c, u, expense_id, amount, category, description, frequency="ponctuelle"):
+def update_expense(c, u, expense_id, amount, category, description, frequency="ponctuelle", start_date=None, end_date=None):
     need_pharmacy(c, u, "expenses")
     if int(amount) <= 0:
         raise Conflict("Montant invalide")
@@ -662,8 +669,10 @@ def update_expense(c, u, expense_id, amount, category, description, frequency="p
         old = c.execute("SELECT * FROM expenses WHERE id=? AND pharmacy_id=?", (expense_id, ph)).fetchone()
         if not old:
             raise Denied("Charge introuvable.")
-        c.execute("UPDATE expenses SET amount=?, category=?, description=?, frequency=? WHERE id=? AND pharmacy_id=?",
-                  (int(amount), category, description, frequency, expense_id, ph))
+        s_date = (start_date if start_date is not None else (old["start_date"] or old["ts"] or ""))[:10]
+        e_date = (end_date if end_date is not None else (old["end_date"] or ""))[:10]
+        c.execute("UPDATE expenses SET amount=?, category=?, description=?, frequency=?, start_date=?, end_date=? WHERE id=? AND pharmacy_id=?",
+                  (int(amount), category, description, frequency, s_date, e_date, expense_id, ph))
     audit_pharmacy(c, u, "expense_update", {"expense_id": expense_id, "amount": amount, "category": category},
                    prev_val=str(old["amount"]), new_val=str(amount))
     return {"status": "ok"}
@@ -678,6 +687,64 @@ def delete_expense(c, u, expense_id):
         c.execute("DELETE FROM expenses WHERE id=? AND pharmacy_id=?", (expense_id, ph))
     audit_pharmacy(c, u, "expense_delete", {"expense_id": expense_id, "amount": old["amount"], "category": old["category"]})
     return {"status": "ok"}
+
+def _prev_month_equiv_dates(today=None):
+    """Retourne (cur_start, cur_end, prev_start, prev_end) à période équivalente (ex: 01/12-05/12 vs 01/11-05/11)."""
+    if today is None:
+        today = dt.datetime.now(TZ).date()
+    cur_start = today.replace(day=1)
+    last_prev = cur_start - dt.timedelta(days=1)
+    prev_start = last_prev.replace(day=1)
+    prev_end = prev_start.replace(day=min(today.day, last_prev.day))
+    return cur_start.isoformat(), today.isoformat(), prev_start.isoformat(), prev_end.isoformat()
+
+def _compute_period_expenses(c, ph, s_date, e_date, period="all"):
+    """Impute les charges ponctuelles à leur date et les charges mensuelles sur chaque mois couvert."""
+    import calendar as _cal
+    full_months = period in ("month", "prev_month", "all")
+    rule_label = "Charges du mois imputées en totalité" if full_months else "Charges mensuelles calculées au prorata des jours"
+    s_d = dt.date.fromisoformat(s_date[:10])
+    e_d = dt.date.fromisoformat(e_date[:10])
+    if e_d < s_d:
+        return {}, 0, rule_label
+    rows = c.execute("SELECT amount, category, frequency, start_date, end_date, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
+    by_cat = {}
+    for r in rows:
+        amt = int(r["amount"] or 0)
+        cat = r["category"] or "Autres"
+        freq = (r["frequency"] or "ponctuelle").strip().lower()
+        exp_s = (r["start_date"] or r["ts"] or "")[:10]
+        if not exp_s:
+            continue
+        exp_sd = dt.date.fromisoformat(exp_s)
+        exp_e = (r["end_date"] or "")[:10]
+        exp_ed = dt.date.fromisoformat(exp_e) if exp_e else None
+        if freq != "mensuelle":
+            if s_d <= exp_sd <= e_d:
+                by_cat[cat] = by_cat.get(cat, 0) + amt
+        else:
+            eff_s = max(s_d, exp_sd)
+            eff_e = min(e_d, exp_ed) if exp_ed else e_d
+            if eff_e < eff_s:
+                continue
+            y, m = eff_s.year, eff_s.month
+            while (y, m) <= (eff_e.year, eff_e.month):
+                m_days = _cal.monthrange(y, m)[1]
+                m_first = dt.date(y, m, 1)
+                m_last = dt.date(y, m, m_days)
+                cov_s = max(eff_s, m_first)
+                cov_e = min(eff_e, m_last)
+                if cov_e >= cov_s:
+                    if full_months:
+                        by_cat[cat] = by_cat.get(cat, 0) + amt
+                    else:
+                        days_cov = (cov_e - cov_s).days + 1
+                        by_cat[cat] = by_cat.get(cat, 0) + int(round(amt * days_cov / m_days))
+                if m == 12:
+                    y, m = y + 1, 1
+                else:
+                    m += 1
+    return by_cat, sum(by_cat.values()), rule_label
 
 def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
     """Compte de résultat réel basé sur le coût d'achat des lots, avec période, charges et ventilation TVA."""
@@ -733,14 +800,7 @@ def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
         gross_profit = revenue - cogs
         margin_pct = round((gross_profit / revenue) * 100, 1) if revenue > 0 else 0.0
 
-        exp_rows = c.execute("""
-            SELECT category, COALESCE(SUM(amount),0) as total_cat
-            FROM expenses
-            WHERE pharmacy_id=? AND substr(ts,1,10)>=? AND substr(ts,1,10)<=?
-            GROUP BY category
-        """, (ph, s_date, e_date)).fetchall()
-        expenses_by_cat = {r["category"]: r["total_cat"] for r in exp_rows}
-        expenses = sum(expenses_by_cat.values())
+        expenses_by_cat, expenses, expense_rule_label = _compute_period_expenses(c, ph, s_date, e_date, period)
         net_profit = gross_profit - expenses
 
         inv_val = c.execute("SELECT COALESCE(SUM(qty * purchase_cost), 0) FROM lots WHERE pharmacy_id=? AND qty>0 AND status='ok'", (ph,)).fetchone()[0]
@@ -763,6 +823,7 @@ def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
             "missing_cost_lines_count": missing_cost_cnt,
             "operating_expenses": expenses,
             "expenses_by_category": expenses_by_cat,
+            "expense_rule_label": expense_rule_label,
             "net_profit": net_profit,
             "inventory_valuation": inv_val
         }
@@ -790,13 +851,16 @@ def owner_dashboard_stats(c, u):
         """, (ph, f"{today_date}%")).fetchone()[0]
         total_revenue_yesterday = sum(s["total"] for s in sales_yesterday)
 
-        trend_pct = int(((total_revenue_today - total_revenue_yesterday) / total_revenue_yesterday) * 100) if total_revenue_yesterday > 0 else 0
+        cur_m_start, cur_m_end, prev_m_start, prev_m_end = _prev_month_equiv_dates(today)
+        month_revenue = c.execute("SELECT COALESCE(SUM(total),0) FROM sales WHERE pharmacy_id=? AND substr(ts,1,10)>=? AND substr(ts,1,10)<=?", (ph, cur_m_start, cur_m_end)).fetchone()[0]
+        prev_month_equiv_revenue = c.execute("SELECT COALESCE(SUM(total),0) FROM sales WHERE pharmacy_id=? AND substr(ts,1,10)>=? AND substr(ts,1,10)<=?", (ph, prev_m_start, prev_m_end)).fetchone()[0]
+        trend_pct = round(((month_revenue - prev_month_equiv_revenue) / prev_month_equiv_revenue) * 100, 1) if prev_month_equiv_revenue > 0 else 0.0
         count_sales_today = len(sales_today)
         avg_basket_today = int(total_revenue_today / count_sales_today) if count_sales_today > 0 else 0
 
-        pay_methods = {"cash": 0, "om": 0, "card": 0}
+        pay_methods = {"cash": 0, "orange_money": 0, "mtn_momo": 0, "card": 0, "tiers_payant": 0}
         for s in sales_today:
-            m = "om" if s["method"] in ("om", "mtn_momo", "orange_money") else s["method"]
+            m = "orange_money" if s["method"] in ("om", "orange_money") else (s["method"] or "cash")
             pay_methods[m] = pay_methods.get(m, 0) + s["total"]
 
         users = c.execute("SELECT id, username, role, active, fails FROM users WHERE pharmacy_id=?", (ph,)).fetchall()
@@ -830,6 +894,8 @@ def owner_dashboard_stats(c, u):
         return {
             "today_date": today.strftime("%d/%m/%Y"),
             "total_revenue_today": total_revenue_today,
+            "month_revenue": month_revenue,
+            "prev_month_equiv_revenue": prev_month_equiv_revenue,
             "estimated_profit": gross_profit_today,
             "incomplete_cost_data": missing_cost_today > 0,
             "missing_cost_lines_count": missing_cost_today,
@@ -1154,8 +1220,8 @@ DEFAULT_SYSCOHADA = {
     "Salaires": "661100",
     "Électricité / ENEO": "605200",
     "Carburant groupe": "605300",
-    "Gardiennage": "628100",
-    "Internet": "628300",
+    "Gardiennage": "637000",
+    "Internet": "628800",
     "Abonnement logiciel": "634300",
     "Impôts & taxes": "640000",
     "Autres": "658000"
@@ -1178,6 +1244,7 @@ def get_pharmacy_settings(c, u):
         p = c.execute("SELECT * FROM pharmacies WHERE id=?", (u["pharmacy_id"],)).fetchone()
         res = dict(p) if p else {}
         res["syscohada_accounts"] = _get_syscohada_map(c, u["pharmacy_id"])
+        res["syscohada_defaults"] = dict(DEFAULT_SYSCOHADA)
         if u["role"] != "owner":
             safe_keys = {
                 "id", "name", "address", "city", "phone", "footer", "currency",
@@ -2258,9 +2325,10 @@ def list_cash_closings_readonly(c, u):
 def get_accountant_dashboard(c, u):
     need_pharmacy(c, u, "finance_view")
     ph = u["pharmacy_id"]
-    pnl_m = get_finance_pnl(c, u, "month")
-    pnl_prev = get_finance_pnl(c, u, "prev_month")
     today = dt.datetime.now(TZ).date()
+    _, _, prev_s, prev_e = _prev_month_equiv_dates(today)
+    pnl_m = get_finance_pnl(c, u, "month")
+    pnl_prev = get_finance_pnl(c, u, "custom", prev_s, prev_e)
     m_prefix = today.strftime("%Y-%m")
     with DB_LOCK:
         recv_rows = list_insurance_receivables(c, u)
@@ -2273,6 +2341,9 @@ def get_accountant_dashboard(c, u):
     return {
         "month_revenue": pnl_m["total_revenue"],
         "prev_month_revenue": pnl_prev["total_revenue"],
+        "prev_period_start": prev_s,
+        "prev_period_end": prev_e,
+        "expense_rule_label": pnl_m["expense_rule_label"],
         "gross_margin_pct": pnl_m["gross_margin_pct"],
         "vat_collected": pnl_m["vat_collected"],
         "exempt_revenue": pnl_m["exempt_revenue"],
@@ -2333,20 +2404,44 @@ def export_syscohada_csv(c, u, start_date=None, end_date=None):
                 w.writerow([d, "AC", "601100", f"Achat {r['supplier_name']} BL {r['bl_number']}", amt, 0])
                 w.writerow([d, "AC", "401100", f"Fournisseur {r['supplier_name']} BL {r['bl_number']}", 0, amt])
 
-        exps = c.execute("SELECT category, description, amount, payment_method, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
+        exps = c.execute("SELECT category, description, amount, payment_method, frequency, start_date, end_date, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
         exp_aliases = {
             "loyer": "Loyer", "salaires": "Salaires", "eneo": "Électricité / ENEO",
             "carburant": "Carburant groupe", "gardiennage": "Gardiennage", "internet": "Internet",
             "logiciel": "Abonnement logiciel", "impots": "Impôts & taxes", "autres": "Autres"
         }
+        today_d = dt.datetime.now(TZ).date()
+        max_exp_d = dt.date.fromisoformat(end_date[:10]) if end_date else today_d
+        min_exp_d = dt.date.fromisoformat(start_date[:10]) if start_date else None
         for e in exps:
-            d = (e["ts"] or "")[:10]
             amt = int(e["amount"] or 0)
             cat_key = exp_aliases.get((e["category"] or "").lower(), e["category"] or "Autres")
             exp_acct = acct_map.get(cat_key, acct_map.get("Autres", "658000"))
             pay_acct = acct_map.get("card", "521100") if (e["payment_method"] or "cash") != "cash" else acct_map.get("cash", "571100")
-            w.writerow([d, "CA", exp_acct, f"Charge {cat_key} - {e['description']}", amt, 0])
-            w.writerow([d, "CA", pay_acct, f"Règlement charge {cat_key}", 0, amt])
+            exp_s = (e["start_date"] or e["ts"] or "")[:10]
+            if not exp_s:
+                continue
+            exp_sd = dt.date.fromisoformat(exp_s)
+            freq = (e["frequency"] or "ponctuelle").strip().lower()
+            if freq != "mensuelle":
+                if (not min_exp_d or exp_sd >= min_exp_d) and exp_sd <= max_exp_d:
+                    w.writerow([exp_s, "CA", exp_acct, f"Charge {cat_key} - {e['description']}", amt, 0])
+                    w.writerow([exp_s, "CA", pay_acct, f"Règlement charge {cat_key}", 0, amt])
+            else:
+                exp_e = (e["end_date"] or "")[:10]
+                eff_e = min(max_exp_d, dt.date.fromisoformat(exp_e)) if exp_e else max_exp_d
+                eff_s = max(exp_sd, min_exp_d) if min_exp_d else exp_sd
+                if eff_e < eff_s:
+                    continue
+                y, m = eff_s.year, eff_s.month
+                while (y, m) <= (eff_e.year, eff_e.month):
+                    d_line = max(eff_s, dt.date(y, m, 1)).isoformat()
+                    w.writerow([d_line, "CA", exp_acct, f"Charge {cat_key} ({y}-{m:02d}) - {e['description']}", amt, 0])
+                    w.writerow([d_line, "CA", pay_acct, f"Règlement charge {cat_key} ({y}-{m:02d})", 0, amt])
+                    if m == 12:
+                        y, m = y + 1, 1
+                    else:
+                        m += 1
     return out.getvalue()
 
 def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, end_date=None, method_filter="", cashier_filter=""):
@@ -2387,6 +2482,7 @@ def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, en
         w.writerow(["TVA collectée", p["vat_collected"]])
         w.writerow(["Coût d'achat des ventes (COGS)", p["cogs"]])
         w.writerow(["Marge brute", p["gross_profit"]])
+        w.writerow(["Règle imputation charges", p["expense_rule_label"]])
         w.writerow(["Charges d'exploitation", p["operating_expenses"]])
         w.writerow(["Résultat net", p["net_profit"]])
     elif kind == "expenses":
