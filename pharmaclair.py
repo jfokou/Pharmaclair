@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v5';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v6';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -202,7 +202,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="btn btn-secondary btn-sm" onclick="toggleLang()" id="lang-btn">FR / EN</button>
       <button class="btn btn-secondary btn-sm" id="btn-mobile-switch" onclick="toggleMobileOwner()" style="display:none; background:var(--primary-light); color:var(--primary-dark);">📱 Vue Mobile</button>
       <span id="topbar-user" style="font-size:0.85rem; font-weight:600;"></span>
-      <button class="btn btn-secondary btn-sm" onclick="logout()">Déconnexion</button>
+      <button id="btn-logout" class="btn btn-secondary btn-sm" style="display:none;" onclick="logout()">Déconnexion</button>
     </div>
   </header>
 
@@ -399,7 +399,11 @@ HTML_PAGE = """<!DOCTYPE html>
       return await res.json();
     }
 
-    function showLogin() { document.getElementById('login-modal').style.display = 'flex'; }
+    function showLogin() {
+      const btnOut = document.getElementById('btn-logout');
+      if (btnOut) btnOut.style.display = 'none';
+      document.getElementById('login-modal').style.display = 'flex';
+    }
     function fillL(u, p) { document.getElementById('l-user').value = u; document.getElementById('l-pass').value = p; }
     async function handleLogin(e) {
       e.preventDefault();
@@ -421,6 +425,8 @@ HTML_PAGE = """<!DOCTYPE html>
         CSRF_TOKEN = data.csrf_token || '';
         sessionStorage.setItem('pc_csrf', CSRF_TOKEN);
         document.getElementById('login-modal').style.display = 'none';
+        const btnOut = document.getElementById('btn-logout');
+        if (btnOut) btnOut.style.display = 'inline-flex';
         await initSession();
       } catch (err) {
         errBox.innerText = 'Impossible de contacter le serveur.';
@@ -903,23 +909,59 @@ HTML_PAGE = """<!DOCTYPE html>
       `;
     }
 
+    let RX_INTAKE_LINES = [];
     async function loadPrescriptionIntakeModule() {
       const [custs, drugs] = await Promise.all([api('/api/customers'), api('/drugs')]);
+      window._RX_DRUGS = drugs;
+      if (!RX_INTAKE_LINES.length && drugs.length) {
+        RX_INTAKE_LINES = [{ drug_id: drugs[0].id, posology: '1 cp matin et soir', qty: 1, refills_total: 1 }];
+      }
       document.getElementById('main-content').innerHTML = `
-        <div class="card" style="max-width:720px;">
-          <div class="card-title">Saisie & Transmission d'Ordonnance</div>
-          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:1rem;">Enregistrez l'ordonnance reçue au comptoir pour transmission au pharmacien titulaire. L'historique clinique complet reste réservé au pharmacien.</p>
-          <form onsubmit="submitPrescriptionIntake(event)" style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
-            <div><label>Patient / Client</label><select id="rxi-cust" required>${custs.map(c=>`<option value="${c.id}">${c.name} (${c.phone})</option>`).join('')}</select></div>
-            <div><label>Médecin prescripteur</label><input id="rxi-doc" placeholder="Dr ..." required></div>
-            <div><label>Médicament prescrit</label><select id="rxi-drug" required>${drugs.map(d=>`<option value="${d.id}">${d.name} (${d.dosage||''})</option>`).join('')}</select></div>
-            <div><label>Posologie</label><input id="rxi-pos" placeholder="Ex: 1 cp matin et soir 7j" required></div>
-            <div><label>Renouvellements</label><input type="number" id="rxi-ref" value="1" min="1" required></div>
-            <div><label>Date limite validité</label><input type="date" id="rxi-exp" value="2027-12-31" required></div>
-            <div style="grid-column:span 2;"><button type="submit" class="btn btn-primary" style="width:100%;">Transmettre l'ordonnance au pharmacien</button></div>
+        <div class="card" style="max-width:820px;">
+          <div class="card-title">
+            <span>Saisie & Transmission d'Ordonnance (Multi-médicaments)</span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="addRxIntakeLine()">+ Ajouter un médicament</button>
+          </div>
+          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:1rem;">Enregistrez l'ordonnance reçue au comptoir pour transmission au pharmacien et chargement rapide au point de vente.</p>
+          <form onsubmit="submitPrescriptionIntake(event)">
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:0.75rem; margin-bottom:1rem;">
+              <div><label>Patient / Client</label><select id="rxi-cust" required>${custs.map(c=>`<option value="${c.id}">${c.name} (${c.phone})</option>`).join('')}</select></div>
+              <div><label>Médecin prescripteur</label><input id="rxi-doc" placeholder="Dr ..." required></div>
+              <div><label>Date limite validité</label><input type="date" id="rxi-exp" value="2027-12-31" required></div>
+            </div>
+            <table>
+              <thead><tr><th>Médicament prescrit</th><th>Posologie</th><th>Qté</th><th>Renouv.</th><th></th></tr></thead>
+              <tbody id="rxi-lines-body"></tbody>
+            </table>
+            <div style="margin:0.75rem 0;">
+              <label style="font-size:0.8rem;">Scan / Photo de l'ordonnance (optionnel)</label>
+              <input type="file" id="rxi-photo" accept="image/*">
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">Transmettre l'ordonnance au pharmacien</button>
           </form>
         </div>
       `;
+      renderRxIntakeLines();
+    }
+    function renderRxIntakeLines() {
+      const tb = document.getElementById('rxi-lines-body');
+      const drugs = window._RX_DRUGS || [];
+      if (!tb) return;
+      tb.innerHTML = RX_INTAKE_LINES.map((ln, idx) => `
+        <tr>
+          <td><select onchange="RX_INTAKE_LINES[${idx}].drug_id=parseInt(this.value)">${drugs.map(d=>`<option value="${d.id}" ${d.id===ln.drug_id?'selected':''}>${d.name} (${d.dosage||''})</option>`).join('')}</select></td>
+          <td><input value="${(ln.posology||'').replace(/"/g,'&quot;')}" onchange="RX_INTAKE_LINES[${idx}].posology=this.value" placeholder="Ex: 1 cp x 2/j" required></td>
+          <td><input type="number" min="1" value="${ln.qty||1}" onchange="RX_INTAKE_LINES[${idx}].qty=parseInt(this.value)||1" style="width:65px;"></td>
+          <td><input type="number" min="1" value="${ln.refills_total||1}" onchange="RX_INTAKE_LINES[${idx}].refills_total=parseInt(this.value)||1" style="width:65px;"></td>
+          <td>${RX_INTAKE_LINES.length>1 ? `<button type="button" class="btn btn-danger btn-sm" onclick="RX_INTAKE_LINES.splice(${idx},1); renderRxIntakeLines()">✕</button>` : ''}</td>
+        </tr>
+      `).join('');
+    }
+    function addRxIntakeLine() {
+      const drugs = window._RX_DRUGS || [];
+      if (!drugs.length) return;
+      RX_INTAKE_LINES.push({ drug_id: drugs[0].id, posology: '1 cp matin et soir', qty: 1, refills_total: 1 });
+      renderRxIntakeLines();
     }
     async function submitPrescriptionIntake(e) {
       e.preventDefault();
@@ -927,13 +969,12 @@ HTML_PAGE = """<!DOCTYPE html>
         const res = await api('/api/prescriptions/intake', 'POST', {
           customer_id: parseInt(document.getElementById('rxi-cust').value),
           doctor: document.getElementById('rxi-doc').value.trim(),
-          drug_id: parseInt(document.getElementById('rxi-drug').value),
-          posology: document.getElementById('rxi-pos').value.trim(),
-          refills_total: parseInt(document.getElementById('rxi-ref').value || 1),
-          expiry_date: document.getElementById('rxi-exp').value
+          expiry_date: document.getElementById('rxi-exp').value,
+          items: RX_INTAKE_LINES
         });
-        showToast('Ordonnance transmise pour validation (N° ' + res.prescription_id + ').', 'success');
-        e.target.reset();
+        showToast(`Ordonnance N° ${res.prescription_id} (${res.items_count} médicament(s)) transmise.`, 'success');
+        RX_INTAKE_LINES = [];
+        loadPrescriptionIntakeModule();
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -1118,9 +1159,9 @@ HTML_PAGE = """<!DOCTYPE html>
                 <td><code>${l.lot_no}</code></td>
                 <td>${l.storage_location}</td>
                 <td>${l.expiry_fr || l.expiry}</td>
-                <td><span class="badge ${l.days_left<0?'badge-danger':(l.days_left<=30?'badge-danger':'badge-warning')}">${l.days_left} j (${l.expiry_status_label || trStatus(l.status)})</span></td>
+                <td><span class="badge ${l.days_left<0?'badge-danger':(l.days_left<=30?'badge-danger':'badge-warning')}">${l.days_left} j (${l.label || l.expiry_status_label || trStatus(l.status)})</span></td>
                 <td><b>${l.qty}</b></td>
-                <td><span class="badge badge-info">${trStatus(l.status)}</span></td>
+                <td><span class="badge ${l.days_left<0||l.days_left<=30?'badge-danger':(l.days_left<=90?'badge-warning':'badge-success')}">${l.label || l.expiry_status_label || trStatus(l.status)}</span></td>
               </tr>
             `).join('') || '<tr><td colspan="7" style="text-align:center;">Aucun lot dans cette plage.</td></tr>'}</tbody>
           </table>
@@ -1133,7 +1174,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const drugs = await api('/drugs');
       window.DRUGS_FOR_REC = drugs;
       if (RECEPTION_LINES.length === 0 && drugs.length > 0) {
-        RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 10, purchase_cost: drugs[0].purchase_price || 0, condition: 'ok' });
+        RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 0, purchase_cost: drugs[0].purchase_price || 0, condition: 'ok' });
       }
       const hist = await api('/api/receive/history');
       document.getElementById('main-content').innerHTML = `
@@ -1224,7 +1265,7 @@ HTML_PAGE = """<!DOCTYPE html>
     function addReceptionLine() {
       const drugs = window.DRUGS_FOR_REC || [];
       if (!drugs.length) return;
-      RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 10, condition: 'ok' });
+      RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 0, condition: 'ok' });
       renderReceptionLines();
     }
     function addByBarcode(code) {
@@ -1288,7 +1329,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 <td><b>${l.drug_name}</b></td>
                 <td>${l.category || 'Général'}</td>
                 <td><code>${l.lot_no}</code></td>
-                <td>${l.expiry}</td>
+                <td>${l.expiry_fr || l.expiry}</td>
                 ${isBlind ? '' : `<td>${l.system_qty}</td>`}
                 <td><input type="number" min="0" id="cnt-${l.id}" value="" placeholder="Saisir..." style="width:95px;"></td>
                 <td><input type="text" id="note-${l.id}" placeholder="Motif si écart..."></td>
@@ -1565,13 +1606,37 @@ HTML_PAGE = """<!DOCTYPE html>
       return Math.round(n || 0).toString().replace(/\\B(?=(\\d{3})+(?!\\d))/g, ' ') + ' FCFA';
     }
 
+    let POS_INSURERS = [];
+    let POS_CUSTOMERS = [];
+    let POS_PRESCRIPTIONS = [];
     async function loadPOS() {
-      try { DRUGS = await api('/drugs'); await PharmaLocalDB.saveDrugs(DRUGS); }
-      catch (e) { DRUGS = await PharmaLocalDB.getDrugs(); }
+      try {
+        const [dr, ins, custs, rxs] = await Promise.all([
+          api('/drugs'),
+          api('/api/insurers').catch(() => []),
+          api('/api/customers').catch(() => []),
+          api('/api/prescriptions/pos').catch(() => [])
+        ]);
+        DRUGS = dr;
+        POS_INSURERS = ins || [];
+        POS_CUSTOMERS = custs || [];
+        POS_PRESCRIPTIONS = rxs || [];
+        await PharmaLocalDB.saveDrugs(DRUGS);
+      } catch (e) { DRUGS = await PharmaLocalDB.getDrugs(); }
       document.getElementById('main-content').innerHTML = `
         <div class="pos-grid">
           <div class="card">
-            <div class="card-title">Catalogue Officinal (FEFO)</div>
+            <div class="card-title">
+              <span>Catalogue Officinal (FEFO)</span>
+              ${POS_PRESCRIPTIONS.length ? `
+              <div style="display:flex; gap:0.35rem; align-items:center;">
+                <select id="pos-rx-pick" style="max-width:230px; font-size:0.82rem;">
+                  <option value="">Charger une ordonnance...</option>
+                  ${POS_PRESCRIPTIONS.map(p=>`<option value="${p.id}">#${p.id} ${p.customer_name} (${(p.items||[]).length} méd.)</option>`).join('')}
+                </select>
+                <button class="btn btn-secondary btn-sm" onclick="loadRxIntoCart()">Charger</button>
+              </div>` : ''}
+            </div>
             <input type="text" id="pos-q" placeholder="Rechercher nom commercial, DCI ou code-barres..." oninput="renderPOSList()" style="margin-bottom:1rem;">
             <table><thead><tr><th>Médicament & Régime</th><th>Prix</th><th>Stock</th><th>Lot FEFO</th><th>Action</th></tr></thead><tbody id="pos-list"></tbody></table>
           </div>
@@ -1590,7 +1655,40 @@ HTML_PAGE = """<!DOCTYPE html>
               <option value="orange_money">Orange Money</option>
               <option value="mtn_momo">MTN MoMo</option>
               <option value="card">Carte Bancaire</option>
+              <option value="tiers_payant">Tiers payant / Assurance</option>
             </select>
+
+            <div id="pos-tp-box" style="display:none; background:#f8fafc; border:1px solid var(--border); padding:0.75rem; border-radius:8px; margin-bottom:0.75rem;">
+              <div style="margin-bottom:0.5rem;">
+                <label style="font-size:0.78rem; font-weight:600;">Client assuré (optionnel)</label>
+                <select id="pos-cust-sel" onchange="onPosCustomerSelect()">
+                  <option value="">-- Sélectionner client --</option>
+                  ${POS_CUSTOMERS.map(c=>`<option value="${c.id}" data-ins="${c.insurer_id||''}">${c.name} ${c.insurance_info ? '('+c.insurance_info+')' : ''}</option>`).join('')}
+                </select>
+              </div>
+              <div style="display:grid; grid-template-columns:2fr 1fr; gap:0.5rem; margin-bottom:0.5rem;">
+                <div>
+                  <label style="font-size:0.78rem; font-weight:600;">Organisme payeur</label>
+                  <select id="pos-ins-sel" onchange="onPosInsurerSelect()">
+                    ${POS_INSURERS.map(i=>`<option value="${i.id}" data-pct="${i.default_coverage_pct||80}">${i.name} (${i.default_coverage_pct||80}%)</option>`).join('') || '<option value="">Aucun assureur</option>'}
+                  </select>
+                </div>
+                <div>
+                  <label style="font-size:0.78rem; font-weight:600;">Taux %</label>
+                  <input type="number" id="pos-ins-pct" min="0" max="100" value="80" oninput="updateChangeDisplay()">
+                </div>
+              </div>
+              <div style="margin-bottom:0.5rem;">
+                <label style="font-size:0.78rem; font-weight:600;">Paiement part patient</label>
+                <select id="pos-tp-pat-method" onchange="updateChangeDisplay()">
+                  <option value="cash">Espèces</option>
+                  <option value="orange_money">Orange Money</option>
+                  <option value="mtn_momo">MTN MoMo</option>
+                  <option value="card">Carte Bancaire</option>
+                </select>
+              </div>
+              <div id="pos-tp-split" style="font-size:0.86rem; font-weight:700; color:#0f172a;">Part assureur : 0 FCFA • Part patient : 0 FCFA</div>
+            </div>
 
             <div id="pos-momo-box" style="display:none; margin-bottom:0.75rem;">
               <label style="font-size:0.78rem; font-weight:600; color:var(--text-muted);">Référence transaction Mobile Money</label>
@@ -1639,7 +1737,7 @@ HTML_PAGE = """<!DOCTYPE html>
       tb.innerHTML = DRUGS.filter(d => d.name.toLowerCase().includes(q) || (d.generic_name||'').toLowerCase().includes(q) || (d.barcode||'').includes(q)).map(d => {
         const regBadge = d.prescription_regime === 'psychotropic' ? '<span class="badge badge-danger">Psychotrope</span>' :
                          (d.prescription_regime === 'prescription' ? '<span class="badge badge-warning">Ordonnance</span>' : '');
-        const expBadge = d.next_expiry_status === 'critical' ? `<span class="badge badge-warning" title="Expire bientôt">${d.next_expiry_fr} (${d.next_expiry_days} j)</span>` :
+        const expBadge = d.next_expiry_status === 'critical' ? `<span class="badge badge-warning" title="Expire bientôt">${d.next_lot_no || ''} (${d.next_expiry_fr} – ${d.next_expiry_days} j)</span>` :
                          (d.next_lot_no ? `${d.next_lot_no} (${d.next_expiry_fr || d.next_expiry})` : '-');
         return `
         <tr>
@@ -1696,7 +1794,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <div style="display:flex; justify-content:space-between; align-items:center; padding:0.45rem 0; border-bottom:1px solid var(--border); gap:0.35rem;">
             <div style="flex:1;">
               <div style="font-weight:600; font-size:0.86rem;">${it.name}</div>
-              <small style="color:var(--text-muted);">${fmtFCFA(it.price)}</small>
+              <small style="color:var(--text-muted);">${it.qty} × ${fmtFCFA(it.price)} = <b>${fmtFCFA(it.qty * it.price)}</b></small>
             </div>
             <div style="display:flex; align-items:center; gap:0.25rem;">
               <button class="btn btn-secondary btn-sm" style="padding:0.2rem 0.45rem;" onclick="updateCartQty(${i}, ${it.qty - 1})">−</button>
@@ -1716,12 +1814,57 @@ HTML_PAGE = """<!DOCTYPE html>
       updateChangeDisplay();
     }
 
+    let LOADED_RX_ID = null;
+    let LOADED_CUST_ID = null;
+    function loadRxIntoCart() {
+      const pid = parseInt(document.getElementById('pos-rx-pick')?.value || 0);
+      const rx = POS_PRESCRIPTIONS.find(x => x.id === pid);
+      if (!rx) return;
+      CART = [];
+      for (const it of (rx.items || [])) {
+        const d = DRUGS.find(x => x.id === it.drug_id);
+        if (d && d.sellable > 0) {
+          CART.push({
+            drug_id: d.id, name: d.name, price: d.price,
+            qty: Math.min(it.qty || 1, d.sellable), max: d.sellable,
+            regime: d.prescription_regime || 'free',
+            exp_status: d.next_expiry_status, exp_lot: d.next_lot_no, exp_fr: d.next_expiry_fr
+          });
+        }
+      }
+      LOADED_RX_ID = rx.id;
+      LOADED_CUST_ID = rx.customer_id;
+      PENDING_PRESC_INFO = { patient_name: rx.customer_name, doctor_name: rx.doctor, prescription_date: (rx.ts||'').slice(0,10) };
+      renderCart();
+      showToast(`Ordonnance #${rx.id} (${rx.customer_name}) chargée dans le panier.`, 'success');
+    }
+    function onPosCustomerSelect() {
+      const sel = document.getElementById('pos-cust-sel');
+      const opt = sel?.options[sel.selectedIndex];
+      const insId = opt?.dataset?.ins;
+      if (insId && document.getElementById('pos-ins-sel')) {
+        document.getElementById('pos-ins-sel').value = insId;
+        onPosInsurerSelect();
+      }
+    }
+    function onPosInsurerSelect() {
+      const sel = document.getElementById('pos-ins-sel');
+      const opt = sel?.options[sel.selectedIndex];
+      const pct = opt?.dataset?.pct;
+      if (pct && document.getElementById('pos-ins-pct')) {
+        document.getElementById('pos-ins-pct').value = pct;
+      }
+      updateChangeDisplay();
+    }
     function onPayMethodChange() {
       const m = document.getElementById('pos-method')?.value || 'cash';
       const cashBox = document.getElementById('pos-cash-box');
       const momoBox = document.getElementById('pos-momo-box');
-      if (cashBox) cashBox.style.display = (m === 'cash') ? 'block' : 'none';
-      if (momoBox) momoBox.style.display = (m === 'orange_money' || m === 'mtn_momo') ? 'block' : 'none';
+      const tpBox = document.getElementById('pos-tp-box');
+      if (tpBox) tpBox.style.display = (m === 'tiers_payant') ? 'block' : 'none';
+      const effMethod = m === 'tiers_payant' ? (document.getElementById('pos-tp-pat-method')?.value || 'cash') : m;
+      if (cashBox) cashBox.style.display = (effMethod === 'cash') ? 'block' : 'none';
+      if (momoBox) momoBox.style.display = (effMethod === 'orange_money' || effMethod === 'mtn_momo') ? 'block' : 'none';
       updateChangeDisplay();
     }
 
@@ -1731,19 +1874,31 @@ HTML_PAGE = """<!DOCTYPE html>
       const btn = document.getElementById('pos-checkout-btn');
       const box = document.getElementById('pos-change-box');
       if (!btn || !box) return;
-      if (m !== 'cash') {
+      let patDue = tot;
+      let effMethod = m;
+      if (m === 'tiers_payant') {
+        const pct = Math.min(100, Math.max(0, parseInt(document.getElementById('pos-ins-pct')?.value || 0) || 0));
+        const insPart = Math.round(tot * pct / 100);
+        patDue = tot - insPart;
+        const splitEl = document.getElementById('pos-tp-split');
+        if (splitEl) splitEl.innerText = `Part assureur : ${fmtFCFA(insPart)} • Part patient : ${fmtFCFA(patDue)}`;
+        effMethod = document.getElementById('pos-tp-pat-method')?.value || 'cash';
+      }
+      const cashBox = document.getElementById('pos-cash-box');
+      if (cashBox) cashBox.style.display = (effMethod === 'cash') ? 'block' : 'none';
+      if (effMethod !== 'cash') {
         btn.disabled = CART.length === 0;
         return;
       }
       const raw = document.getElementById('pos-paid')?.value;
-      const paid = raw === '' || raw === undefined ? tot : parseInt(raw);
-      if (isNaN(paid) || paid < tot) {
+      const paid = raw === '' || raw === undefined ? patDue : parseInt(raw);
+      if (isNaN(paid) || paid < patDue) {
         box.style.background = '#fef2f2';
         box.style.color = '#991b1b';
         box.innerText = 'Montant insuffisant';
         btn.disabled = true;
       } else {
-        const diff = paid - tot;
+        const diff = paid - patDue;
         box.style.background = '#ecfdf5';
         box.style.color = '#065f46';
         box.innerText = 'Monnaie à rendre : ' + fmtFCFA(diff);
@@ -1765,20 +1920,37 @@ HTML_PAGE = """<!DOCTYPE html>
       }
 
       const tot = CART.reduce((a, b) => a + b.price * b.qty, 0);
-      const method = document.getElementById('pos-method').value;
+      const rawMethod = document.getElementById('pos-method').value;
+      let method = rawMethod;
+      let insurerId = null, insurerPart = 0, patientPart = tot, custId = LOADED_CUST_ID;
+      if (rawMethod === 'tiers_payant') {
+        insurerId = parseInt(document.getElementById('pos-ins-sel')?.value || 0) || null;
+        if (!insurerId) return showToast('Veuillez sélectionner un organisme payeur.', 'error');
+        const pct = Math.min(100, Math.max(0, parseInt(document.getElementById('pos-ins-pct')?.value || 0) || 0));
+        insurerPart = Math.round(tot * pct / 100);
+        patientPart = tot - insurerPart;
+        method = document.getElementById('pos-tp-pat-method')?.value || 'cash';
+        const cSel = parseInt(document.getElementById('pos-cust-sel')?.value || 0) || null;
+        if (cSel) custId = cSel;
+      }
       const rawPaid = document.getElementById('pos-paid').value;
-      const paid = method === 'cash' ? parseInt(rawPaid || tot) : tot;
-      if (paid < tot) return showToast('Montant reçu insuffisant.', 'error');
+      const paid = method === 'cash' ? parseInt(rawPaid || patientPart) : patientPart;
+      if (paid < patientPart) return showToast('Montant reçu insuffisant.', 'error');
 
       const momoOp = (method === 'orange_money' || method === 'mtn_momo') ? method : '';
       const payRef = document.getElementById('pos-momo-ref')?.value || '';
       const items = CART.map(i => [i.drug_id, i.qty]);
       const idem = 'IDEM-' + Date.now();
       const pinfo = PENDING_PRESC_INFO;
-      PENDING_PRESC_INFO = null;
+      const rxId = LOADED_RX_ID;
+      PENDING_PRESC_INFO = null; LOADED_RX_ID = null; LOADED_CUST_ID = null;
 
       try {
-        const res = await api('/sale', 'POST', { idem, items, method, paid, prescription_info: pinfo, momo_operator: momoOp, payment_ref: payRef });
+        const res = await api('/sale', 'POST', {
+          idem, items, method, paid, customer_id: custId, prescription_id: rxId,
+          prescription_info: pinfo, momo_operator: momoOp, payment_ref: payRef,
+          insurer_id: insurerId, insurer_part: insurerPart, patient_part: patientPart
+        });
         CART = [];
         renderCart();
         openReceipt(res.sale_id);
@@ -1815,6 +1987,7 @@ HTML_PAGE = """<!DOCTYPE html>
           ${r.lines.map(l => `<div style="display:flex; justify-content:space-between;"><span>${l.qty}x ${l.label}</span><b>${(l.price*l.qty).toLocaleString()}</b></div>`).join('')}
         </div>
         <div style="font-weight:800; font-size:1.1rem;">TOTAL: ${r.total.toLocaleString()} ${r.pharmacy.currency}</div>
+        ${r.insurer_part > 0 ? `<div>Part assureur : <b>${r.insurer_part.toLocaleString()} ${r.pharmacy.currency}</b> | Part patient : <b>${(r.patient_part||0).toLocaleString()} ${r.pharmacy.currency}</b></div>` : ''}
         <div>Payé: ${r.paid.toLocaleString()} | Rendu: ${r.change.toLocaleString()}</div>
       `;
       document.getElementById('receipt-modal').style.display = 'flex';
@@ -2123,7 +2296,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 <td><input type="checkbox" class="pv-chk" value="${l.id}" style="width:auto;"></td>
                 <td><b>${l.drug_name}</b></td>
                 <td><code>${l.lot_no}</code></td>
-                <td>${l.expiry}</td>
+                <td>${l.expiry_fr || l.expiry}</td>
                 <td>${l.qty}</td>
                 <td>${fmtFCFA(l.qty * (l.purchase_price || 0))}</td>
               </tr>
@@ -2569,7 +2742,7 @@ def make_handler(c):
                 if method == "POST" and path == "/logout":
                     tok = self._get_cookie_token() or (self.headers.get("Authorization") or "").replace("Bearer ", "").strip()
                     if tok:
-                        security.logout_session(c, tok)
+                        security.logout_session(c, tok, ip)
                     return self._send(200, {"status": "ok"}, extra_headers=[("Set-Cookie", "pc_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")])
 
                 u = self._get_auth_user()
@@ -2670,8 +2843,16 @@ def make_handler(c):
                     return self._send(200, pharmacy_ops.update_customer(c, u, int(body["customer_id"]), body))
                 if method == "GET" and len(p) == 4 and p[1] == "api" and p[2] == "customers" and p[3].isdigit():
                     return self._send(200, pharmacy_ops.get_customer_details(c, u, int(p[3])))
+                if method == "GET" and path == "/api/prescriptions/pos":
+                    return self._send(200, pharmacy_ops.list_prescriptions_for_pos(c, u))
                 if method == "POST" and path == "/api/prescriptions/intake":
-                    return self._send(200, pharmacy_ops.intake_prescription(c, u, int(body["customer_id"]), body["doctor"], int(body["drug_id"]), body["posology"], int(body["refills_total"]), body["expiry_date"]))
+                    return self._send(200, pharmacy_ops.intake_prescription(
+                        c, u, int(body["customer_id"]), body["doctor"],
+                        drug_id=body.get("drug_id"), posology=body.get("posology", ""),
+                        refills_total=int(body.get("refills_total", 1)),
+                        expiry_date=body.get("expiry_date", "2027-12-31"),
+                        items=body.get("items"), photo_data=body.get("photo_data", "")
+                    ))
                 if method == "POST" and path == "/api/prescriptions/validate":
                     return self._send(200, pharmacy_ops.validate_prescription(c, u, int(body["prescription_id"]), body.get("decision", "active")))
                 if method == "GET" and path == "/api/roles/custom":

@@ -69,6 +69,8 @@ def compute_expiry_info(expiry_str, expiry_date_str=None, crit_days=30, warn_day
         "expiry_date": ed_date.isoformat(),
         "expiry_fr": ed_date.strftime("%d/%m/%Y"),
         "days_left": days_left,
+        "status": code,
+        "label": label,
         "status_code": code,
         "status_label": label
     }
@@ -514,6 +516,9 @@ def receipt(c, u, sale_id, reprint=False):
             "total": s["total"],
             "discount": s["discount"],
             "method": s["method"],
+            "insurer_id": s["insurer_id"],
+            "insurer_part": s["insurer_part"] or 0,
+            "patient_part": s["patient_part"] if s["patient_part"] is not None else s["total"],
             "paid": s["paid"],
             "change": s["change"],
             "lines": [dict(l) for l in lines]
@@ -788,9 +793,46 @@ def list_prescriptions(c, u, customer_id=None):
             sql += " AND p.customer_id=?"
             params.append(customer_id)
         sql += " ORDER BY p.id DESC"
-        rows = [dict(r) for r in c.execute(sql, tuple(params)).fetchall()]
+        raw = c.execute(sql, tuple(params)).fetchall()
+        rows = []
+        for r in raw:
+            item = dict(r)
+            try:
+                items = json.loads(item.get("items_json") or "[]")
+            except Exception:
+                items = []
+            if not items:
+                items = [{"drug_id": item["drug_id"], "drug_name": item["drug_name"], "posology": item.get("posology", ""), "qty": 1, "refills_total": item.get("refills_total", 1)}]
+            item["items"] = items
+            rows.append(item)
     audit_pharmacy(c, u, "prescription_access", {"count": len(rows)})
     return rows
+
+def list_prescriptions_for_pos(c, u):
+    """Liste les ordonnances actives ou transmises pour chargement en 1 clic au POS."""
+    need_pharmacy(c, u, "sell")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        raw = c.execute("""
+            SELECT p.*, c.name as customer_name, c.phone as customer_phone, d.name as drug_name
+            FROM prescriptions p
+            JOIN customers c ON c.id=p.customer_id AND c.pharmacy_id=p.pharmacy_id
+            JOIN drugs d ON d.id=p.drug_id AND d.pharmacy_id=p.pharmacy_id
+            WHERE p.pharmacy_id=? AND p.status IN ('active','pending_validation')
+            ORDER BY p.id DESC LIMIT 50
+        """, (ph,)).fetchall()
+        out = []
+        for r in raw:
+            item = dict(r)
+            try:
+                items = json.loads(item.get("items_json") or "[]")
+            except Exception:
+                items = []
+            if not items:
+                items = [{"drug_id": item["drug_id"], "drug_name": item["drug_name"], "posology": item.get("posology", ""), "qty": 1}]
+            item["items"] = items
+            out.append(item)
+        return out
 
 def create_prescription(c, u, customer_id, doctor, drug_id, posology, refills_total, expiry_date):
     need_pharmacy(c, u, "prescriptions")
@@ -850,7 +892,11 @@ AUDIT_ACTION_LABELS = {
     "expense_create": "Saisie de charge",
     "lot_status_change": "Changement statut de lot",
     "subscription_renew": "Renouvellement abonnement",
-    "drug_upsert": "Création / Modification médicament"
+    "drug_upsert": "Création / Modification médicament",
+    "login": "Connexion réussie",
+    "login_failed": "Échec de connexion",
+    "account_locked": "Compte verrouillé",
+    "logout": "Déconnexion"
 }
 
 def _format_audit_sentence(action, data_str):
@@ -886,6 +932,14 @@ def _format_audit_sentence(action, data_str):
         return f"Création du dossier client #{d.get('customer_id', '')}"
     if action == "customer_update":
         return f"Mise à jour du dossier client #{d.get('customer_id', '')}"
+    if action == "login":
+        return f"Connexion réussie ({d.get('username', '')}) — IP: {d.get('ip', '-')}"
+    if action == "login_failed":
+        return f"Mot de passe incorrect pour {d.get('username', '')} (échec #{d.get('fails', '')}) — IP: {d.get('ip', '-')}"
+    if action == "account_locked":
+        return f"Compte verrouillé après tentatives répétées ({d.get('username', '')}) — IP: {d.get('ip', '-')}"
+    if action == "logout":
+        return f"Déconnexion volontaire — IP: {d.get('ip', '-')}"
     return ", ".join(f"{k}: {v}" for k, v in d.items()) if isinstance(d, dict) else str(d)
 
 def get_audit_logs_and_anomalies(c, u, date_filter="", user_filter="", action_filter=""):
@@ -931,6 +985,20 @@ def get_audit_logs_and_anomalies(c, u, date_filter="", user_filter="", action_fi
         adj_cnt = c.execute("SELECT COUNT(*) FROM approval_requests WHERE pharmacy_id=? AND request_type='inventory_adjustment'", (ph,)).fetchone()[0]
         if adj_cnt > 0:
             anomalies.append({"type": "Ajustements de stock", "severity": "medium", "detail": f"{adj_cnt} demande(s) d'ajustement d'inventaire."})
+        fail_rows = c.execute("""
+            SELECT u.username, COUNT(*) as cnt FROM audit a
+            JOIN users u ON u.id=a.user_id
+            WHERE a.pharmacy_id=? AND a.action IN ('login_failed','account_locked')
+            GROUP BY a.user_id HAVING cnt >= 3
+        """, (ph,)).fetchall()
+        for fr in fail_rows:
+            anomalies.append({"type": "Échecs de connexion répétés", "severity": "high", "detail": f"{fr['username']} : {fr['cnt']} tentative(s) échouée(s)."})
+        off_hours = c.execute("""
+            SELECT COUNT(*) FROM audit
+            WHERE pharmacy_id=? AND action='login' AND (CAST(substr(ts,12,2) AS INT) < 7 OR CAST(substr(ts,12,2) AS INT) >= 22)
+        """, (ph,)).fetchone()[0]
+        if off_hours > 0:
+            anomalies.append({"type": "Connexions hors horaires", "severity": "medium", "detail": f"{off_hours} connexion(s) détectée(s) entre 22h00 et 07h00."})
         return {"logs": logs, "anomalies": anomalies}
 
 def list_employee_logins(c, u):
@@ -1351,10 +1419,17 @@ def close_cash_register(c, u, counted_cash, comments="", billetage=None, declare
 
         sales = c.execute("SELECT method, total, insurer_part FROM sales WHERE pharmacy_id=? AND user_id=? AND ts>=?", (ph, u["id"], sess["opened_at"])).fetchall()
         cash_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] == "cash")
-        om_sales = sum(s["total"] for s in sales if s["method"] in ("om", "orange_money", "mtn_momo"))
-        card_sales = sum(s["total"] for s in sales if s["method"] == "card")
+        om_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] in ("om", "orange_money"))
+        momo_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] == "mtn_momo")
+        card_sales = sum(s["total"] - (s["insurer_part"] or 0) for s in sales if s["method"] == "card")
+        ins_sales = sum((s["insurer_part"] or 0) for s in sales)
         expected_cash = sess["opening_balance"] + cash_sales
         diff_cash = int(counted_cash) - expected_cash
+
+        d_om = int(declared_om or 0)
+        d_momo = int(declared_momo or 0)
+        d_card = int(declared_card or 0)
+        d_ins = int(declared_insurance or 0)
 
         p_cfg = c.execute("SELECT cash_discrepancy_threshold FROM pharmacies WHERE id=?", (ph,)).fetchone()
         thresh = int(p_cfg["cash_discrepancy_threshold"]) if p_cfg and p_cfg["cash_discrepancy_threshold"] is not None else 1000
@@ -1384,7 +1459,11 @@ def close_cash_register(c, u, counted_cash, comments="", billetage=None, declare
     audit_pharmacy(c, u, "cash_register_close", {"session_id": sess["id"], "diff_cash": diff_cash})
     return {
         "status": "closed", "expected_cash": expected_cash, "counted_cash": int(counted_cash),
-        "diff_cash": diff_cash, "cash_sales": cash_sales, "om_sales": om_sales, "card_sales": card_sales,
+        "diff_cash": diff_cash, "cash_sales": cash_sales,
+        "expected_om": om_sales, "declared_om": d_om, "diff_om": d_om - om_sales, "om_sales": om_sales,
+        "expected_momo": momo_sales, "declared_momo": d_momo, "diff_momo": d_momo - momo_sales,
+        "expected_card": card_sales, "declared_card": d_card, "diff_card": d_card - card_sales, "card_sales": card_sales,
+        "expected_insurance": ins_sales, "declared_insurance": d_ins, "diff_insurance": d_ins - ins_sales,
         "opening_balance": sess["opening_balance"], "comments": comments
     }
 
@@ -1426,7 +1505,10 @@ def list_expiring_lots(c, u, days_filter="90"):
                     "lot_no": r["lot_no"], "expiry": r["expiry"], "expiry_date": info["expiry_date"],
                     "expiry_fr": info["expiry_fr"], "qty": r["qty"],
                     "storage_location": r["storage_location"] or "Rayon Principal",
-                    "days_left": days_left, "status": r["status"],
+                    "days_left": days_left,
+                    "lot_status": r["status"],
+                    "status": info["status"],
+                    "label": info["label"],
                     "expiry_status_code": info["status_code"], "expiry_status_label": info["status_label"]
                 }
                 if show_costs:
@@ -1777,25 +1859,50 @@ def get_customer_details(c, u, customer_id):
         cd["transactions"] = txs
         return cd
 
-def intake_prescription(c, u, customer_id, doctor, drug_id, posology, refills_total, expiry_date):
-    """Permet à un employé (ou caissier) d'enregistrer et transmettre une ordonnance au pharmacien pour validation."""
+def intake_prescription(c, u, customer_id, doctor, drug_id=None, posology="", refills_total=1, expiry_date="2027-12-31", items=None, photo_data=""):
+    """Permet à un employé (ou caissier) d'enregistrer et transmettre une ordonnance multi-médicaments au pharmacien."""
     need_pharmacy(c, u, "prescription_intake")
     ph = u["pharmacy_id"]
     status = "active" if u.get("role") in ("owner", "pharmacist") else "pending_validation"
     with DB_LOCK:
         if not c.execute("SELECT 1 FROM customers WHERE id=? AND pharmacy_id=?", (customer_id, ph)).fetchone():
             raise Denied("Patient introuvable dans votre organisation.")
-        if not c.execute("SELECT 1 FROM drugs WHERE id=? AND pharmacy_id=?", (drug_id, ph)).fetchone():
-            raise Denied("Médicament introuvable dans votre organisation.")
+        norm_items = []
+        if items and isinstance(items, list):
+            for it in items:
+                did = int(it["drug_id"])
+                dr = c.execute("SELECT id, name FROM drugs WHERE id=? AND pharmacy_id=?", (did, ph)).fetchone()
+                if not dr:
+                    raise Denied("Médicament introuvable dans votre organisation.")
+                norm_items.append({
+                    "drug_id": did,
+                    "drug_name": dr["name"],
+                    "posology": (it.get("posology") or "").strip(),
+                    "qty": max(1, int(it.get("qty") or 1)),
+                    "refills_total": max(1, int(it.get("refills_total") or 1))
+                })
+        elif drug_id:
+            did = int(drug_id)
+            dr = c.execute("SELECT id, name FROM drugs WHERE id=? AND pharmacy_id=?", (did, ph)).fetchone()
+            if not dr:
+                raise Denied("Médicament introuvable dans votre organisation.")
+            norm_items.append({
+                "drug_id": did, "drug_name": dr["name"],
+                "posology": posology, "qty": 1, "refills_total": int(refills_total or 1)
+            })
+        if not norm_items:
+            raise Conflict("Ajoutez au moins un médicament à l'ordonnance.")
+        first = norm_items[0]
         pid = c.execute("""
-            INSERT INTO prescriptions(pharmacy_id, customer_id, doctor, drug_id, posology, refills_total, refills_left, expiry_date, status, ts)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
-        """, (ph, customer_id, doctor, drug_id, posology, refills_total, refills_total, expiry_date, status, now())).lastrowid
+            INSERT INTO prescriptions(pharmacy_id, customer_id, doctor, drug_id, posology, refills_total, refills_left, expiry_date, status, items_json, photo_data, ts)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (ph, customer_id, doctor, first["drug_id"], first["posology"], first["refills_total"], first["refills_total"],
+              expiry_date, status, json.dumps(norm_items), photo_data or "", now())).lastrowid
         if status == "pending_validation":
             _notify_pharmacy(c, ph, "pharmacist", "Ordonnance à valider",
-                             f"Ordonnance #{pid} saisie par {u['username']} en attente de validation clinique.", "info")
-    audit_pharmacy(c, u, "prescription_intake", {"prescription_id": pid, "status": status})
-    return {"prescription_id": pid, "status": status}
+                             f"Ordonnance #{pid} ({len(norm_items)} médicament(s)) saisie par {u['username']} en attente de validation.", "info")
+    audit_pharmacy(c, u, "prescription_intake", {"prescription_id": pid, "status": status, "items_count": len(norm_items)})
+    return {"prescription_id": pid, "status": status, "items_count": len(norm_items)}
 
 def validate_prescription(c, u, prescription_id, decision="active"):
     need_pharmacy(c, u, "clinical_validate")

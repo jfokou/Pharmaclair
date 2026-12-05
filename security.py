@@ -151,11 +151,19 @@ def login_session(c, username, pw, client_ip="127.0.0.1"):
         if r["fails"] >= 5:
             c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
                       (r["pharmacy_id"], r["id"], "login_failed", client_ip, now()))
+            if r["pharmacy_id"]:
+                c.execute("INSERT INTO audit(pharmacy_id, branch_id, user_id, action, data, ts) VALUES(?,?,?,?,?,?)",
+                          (r["pharmacy_id"], r["branch_id"], r["id"], "account_locked", json.dumps({"username": username, "ip": client_ip}), now()))
             raise Denied("Compte verrouillé pendant 15 minutes après 5 tentatives.")
         if not secrets.compare_digest(r["pw"], hpw(pw, r["salt"])):
-            c.execute("UPDATE users SET fails=fails+1 WHERE id=?", (r["id"],))
+            new_fails = (r["fails"] or 0) + 1
+            c.execute("UPDATE users SET fails=? WHERE id=?", (new_fails, r["id"]))
             c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
                       (r["pharmacy_id"], r["id"], "login_failed", client_ip, now()))
+            if r["pharmacy_id"]:
+                act = "account_locked" if new_fails >= 5 else "login_failed"
+                c.execute("INSERT INTO audit(pharmacy_id, branch_id, user_id, action, data, ts) VALUES(?,?,?,?,?,?)",
+                          (r["pharmacy_id"], r["branch_id"], r["id"], act, json.dumps({"username": username, "fails": new_fails, "ip": client_ip}), now()))
             raise Denied("Identifiant ou mot de passe incorrect.")
         c.execute("UPDATE users SET fails=0 WHERE id=?", (r["id"],))
         t = secrets.token_urlsafe(32)
@@ -165,6 +173,9 @@ def login_session(c, username, pw, client_ip="127.0.0.1"):
                   (t, r["id"], r["pharmacy_id"], r["branch_id"], exp, client_ip, now(), csrf, now()))
         c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
                   (r["pharmacy_id"], r["id"], "login", client_ip, now()))
+        if r["pharmacy_id"]:
+            c.execute("INSERT INTO audit(pharmacy_id, branch_id, user_id, action, data, ts) VALUES(?,?,?,?,?,?)",
+                      (r["pharmacy_id"], r["branch_id"], r["id"], "login", json.dumps({"username": username, "role": r["role"], "ip": client_ip}), now()))
         return t, csrf
 
 def login(c, username, pw, client_ip="127.0.0.1"):
@@ -206,6 +217,13 @@ def auth(c, token):
         c.execute("UPDATE sessions SET last_activity=? WHERE token=?", (current_ts.isoformat(timespec="seconds"), token))
         return dict(r)
 
-def logout_session(c, token):
+def logout_session(c, token, client_ip="127.0.0.1"):
     with DB_LOCK:
+        s = c.execute("SELECT user_id, pharmacy_id, branch_id FROM sessions WHERE token=?", (token,)).fetchone()
+        if s:
+            c.execute("INSERT INTO user_logins(pharmacy_id, user_id, action, ip, ts) VALUES(?,?,?,?,?)",
+                      (s["pharmacy_id"], s["user_id"], "logout", client_ip, now()))
+            if s["pharmacy_id"]:
+                c.execute("INSERT INTO audit(pharmacy_id, branch_id, user_id, action, data, ts) VALUES(?,?,?,?,?,?)",
+                          (s["pharmacy_id"], s["branch_id"], s["user_id"], "logout", json.dumps({"ip": client_ip}), now()))
         c.execute("DELETE FROM sessions WHERE token=?", (token,))

@@ -176,51 +176,205 @@ def seed_enterprise_data(c):
             c.execute("INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, status, opened_at) VALUES(?,?,?, 50000, 'open', ?)",
                       (ph_a_id, b_a1, caissier1_row["id"], now()))
 
-        # Données réalistes supplémentaires uniquement en DEMO_MODE (80 produits camerounais, 20 clients, assurances)
-        import os
+        # Données réalistes supplémentaires uniquement en DEMO_MODE (~80 produits camerounais, 20 clients, 3 mois ventes, assurances)
+        import os, json as _json
         if os.environ.get("DEMO_MODE", "false").lower() in ("1", "true", "yes"):
             if not c.execute("SELECT id FROM insurers WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
-                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Activa Assurances', 80, '+237 233 42 11 00')", (ph_a_id,))
-                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Allianz Cameroun', 80, '+237 233 43 22 00')", (ph_a_id,))
-                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'ASCOMA Santé', 75, '+237 233 44 33 00')", (ph_a_id,))
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Mutuelle Santé Démo', 80, '+237 233 42 11 00')", (ph_a_id,))
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Assurance Entreprise Démo', 85, '+237 233 43 22 00')", (ph_a_id,))
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Activa Assurances', 80, '+237 233 44 33 00')", (ph_a_id,))
 
-            if c.execute("SELECT COUNT(*) FROM drugs WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 15:
+            ins_rows = c.execute("SELECT id, name FROM insurers WHERE pharmacy_id=? ORDER BY id ASC", (ph_a_id,)).fetchall()
+            if c.execute("SELECT COUNT(*) FROM customers WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 15:
+                demo_custs = [
+                    ("Jean Mbarga", "+237 690 11 22 33", "Pénicilline", "Mutuelle Santé Démo", ins_rows[0]["id"] if ins_rows else None, "MSD-2026-001"),
+                    ("Aïssatou Bello", "+237 677 22 33 44", "", "Assurance Entreprise Démo", ins_rows[1]["id"] if len(ins_rows)>1 else None, "AED-2026-014"),
+                    ("Pauline Ngo Bassong", "+237 699 33 44 55", "", "Activa Assurances", ins_rows[2]["id"] if len(ins_rows)>2 else None, "ACT-2026-089"),
+                    ("Samuel Eto'o Ndjock", "+237 655 44 55 66", "", "", None, ""),
+                    ("Clarisse Fotso", "+237 678 55 66 77", "Sulfamides", "", None, ""),
+                    ("Hervé Kamdem", "+237 691 66 77 88", "", "", None, ""),
+                    ("Nadine Tchuenté", "+237 670 77 88 99", "", "", None, ""),
+                    ("Emmanuel Biya'a", "+237 694 88 99 00", "", "", None, ""),
+                    ("Mireille Eyenga", "+237 672 99 00 11", "", "", None, ""),
+                    ("Franck Atangana", "+237 698 10 20 30", "", "", None, ""),
+                    ("Estelle Moukoko", "+237 675 20 30 40", "", "", None, ""),
+                    ("Cédric Njoya", "+237 693 30 40 50", "", "", None, ""),
+                    ("Sandrine Abena", "+237 671 40 50 60", "", "", None, ""),
+                    ("Brice Talla", "+237 692 50 60 70", "", "", None, ""),
+                    ("Vanessa Mballa", "+237 679 60 70 80", "", "", None, ""),
+                    ("Patrick Essomba", "+237 697 70 80 90", "", "", None, ""),
+                    ("Carine Ondoa", "+237 674 80 90 10", "", "", None, ""),
+                    ("Olivier Nkeng", "+237 696 90 10 20", "", "", None, ""),
+                    ("Josiane Biloa", "+237 673 12 23 34", "", "", None, ""),
+                    ("Thierry Kouam", "+237 695 23 34 45", "", "", None, ""),
+                ]
+                for cname, cphone, callerg, cinfo, cid_ins, cnum in demo_custs:
+                    c.execute("INSERT INTO customers(pharmacy_id, name, phone, allergies, insurance_info, insurer_id, insured_number, ts) VALUES(?,?,?,?,?,?,?,?)",
+                              (ph_a_id, cname, cphone, callerg, cinfo, cid_ins, cnum, now()))
+
+            if c.execute("SELECT COUNT(*) FROM drugs WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 50:
                 cameroon_catalog = [
                     ("Doliprane 1000mg", "Paracétamol", "1000mg", "Comprimé", "Boîte de 8", 1200, "DOL-1000", "Antalgique", "free", "exempt", 820),
                     ("Efferalgan 500mg", "Paracétamol", "500mg", "Effervescent", "Tube de 16", 1500, "EFF-500", "Antalgique", "free", "exempt", 1020),
                     ("Ibuprofène 400mg", "Ibuprofène", "400mg", "Comprimé", "Boîte de 20", 1800, "IBU-400", "Anti-inflammatoire", "free", "exempt", 1200),
                     ("Spasfon Lyoc 80mg", "Phloroglucinol", "80mg", "Lyophilisat", "Boîte de 10", 2900, "SPA-080", "Antispasmodique", "free", "exempt", 2050),
+                    ("Diclofénac 50mg", "Diclofénac", "50mg", "Comprimé", "Boîte de 20", 1400, "DIC-050", "Anti-inflammatoire", "free", "exempt", 950),
+                    ("Kétoprofène 100mg", "Kétoprofène", "100mg", "Comprimé", "Boîte de 20", 2500, "KET-100", "Anti-inflammatoire", "free", "exempt", 1700),
                     ("Augmentin 1g/125mg", "Amoxicilline + Acide clavulanique", "1g", "Sachet", "Boîte de 8", 5500, "AUG-1G", "Antibiotique", "prescription", "exempt", 3900),
                     ("Azithromycine 500mg", "Azithromycine", "500mg", "Comprimé", "Boîte de 3", 3200, "AZI-500", "Antibiotique", "prescription", "exempt", 2150),
                     ("Ciprofloxacine 500mg", "Ciprofloxacine", "500mg", "Comprimé", "Boîte de 10", 3800, "CIP-500", "Antibiotique", "prescription", "exempt", 2600),
                     ("Métronidazole 500mg", "Métronidazole", "500mg", "Comprimé", "Boîte de 20", 1200, "MET-500", "Antibiotique", "prescription", "exempt", 780),
                     ("Ceftriaxone 1g IV", "Ceftriaxone", "1g", "Poudre injectable", "Flacon", 2200, "CEF-1G", "Antibiotique", "prescription", "exempt", 1500),
+                    ("Ofloxacine 200mg", "Ofloxacine", "200mg", "Comprimé", "Boîte de 10", 3100, "OFL-200", "Antibiotique", "prescription", "exempt", 2100),
+                    ("Doxycycline 100mg", "Doxycycline", "100mg", "Gélule", "Boîte de 10", 1600, "DOX-100", "Antibiotique", "prescription", "exempt", 1050),
+                    ("Clamoxyl 500mg", "Amoxicilline", "500mg", "Gélule", "Boîte de 12", 2400, "CLA-500", "Antibiotique", "prescription", "exempt", 1650),
+                    ("Cotrimoxazole 480mg", "Sulfaméthoxazole + Triméthoprime", "480mg", "Comprimé", "Boîte de 20", 1100, "COT-480", "Antibiotique", "prescription", "exempt", 700),
                     ("Artefan 80/480mg", "Artéméther + Luméfantrine", "80/480mg", "Comprimé", "Boîte de 6", 3200, "ART-80", "Antipaludique", "prescription", "exempt", 2200),
                     ("Artesunate 60mg IV", "Artésunate", "60mg", "Injectable", "Flacon", 3500, "ARS-60", "Antipaludique", "prescription", "exempt", 2450),
                     ("Maloxine", "Sulfadoxine + Pyriméthamine", "500/25mg", "Comprimé", "Boîte de 3", 1000, "MAL-SP", "Antipaludique", "free", "exempt", 650),
+                    ("Lonart DS", "Artéméther + Luméfantrine", "80/480mg", "Comprimé", "Boîte de 6", 3600, "LON-DS", "Antipaludique", "prescription", "exempt", 2500),
+                    ("Duo-Cotecxin", "Dihydroartémisinine + Pipéraquine", "40/320mg", "Comprimé", "Boîte de 8", 4100, "DUO-COT", "Antipaludique", "prescription", "exempt", 2900),
+                    ("Quinine 300mg", "Quinine", "300mg", "Comprimé", "Boîte de 20", 2100, "QUI-300", "Antipaludique", "prescription", "exempt", 1400),
                     ("Amlor 5mg", "Amlodipine", "5mg", "Gélule", "Boîte de 30", 6500, "AML-005", "Antihypertenseur", "prescription", "exempt", 4600),
                     ("Coversyl 5mg", "Périndopril", "5mg", "Comprimé", "Boîte de 30", 8500, "COV-005", "Antihypertenseur", "prescription", "exempt", 6100),
+                    ("Losartan 50mg", "Losartan", "50mg", "Comprimé", "Boîte de 30", 4800, "LOS-050", "Antihypertenseur", "prescription", "exempt", 3300),
+                    ("Lasilix 40mg", "Furosémide", "40mg", "Comprimé", "Boîte de 20", 2300, "LAS-040", "Antihypertenseur", "prescription", "exempt", 1550),
+                    ("Ténormine 100mg", "Aténolol", "100mg", "Comprimé", "Boîte de 28", 5200, "TEN-100", "Antihypertenseur", "prescription", "exempt", 3600),
+                    ("Nifédipine LP 20mg", "Nifédipine", "20mg", "Comprimé", "Boîte de 30", 3400, "NIF-020", "Antihypertenseur", "prescription", "exempt", 2300),
                     ("Metformine 850mg", "Metformine", "850mg", "Comprimé", "Boîte de 30", 2800, "MET-850", "Antidiabétique", "prescription", "exempt", 1900),
                     ("Glucophage 1000mg", "Metformine", "1000mg", "Comprimé", "Boîte de 30", 3900, "GLU-1000", "Antidiabétique", "prescription", "exempt", 2700),
+                    ("Daonil 5mg", "Glibenclamide", "5mg", "Comprimé", "Boîte de 20", 2600, "DAO-005", "Antidiabétique", "prescription", "exempt", 1800),
+                    ("Amarel 2mg", "Glimépiride", "2mg", "Comprimé", "Boîte de 30", 4700, "AMA-002", "Antidiabétique", "prescription", "exempt", 3200),
+                    ("Insuline Mixtard 30", "Insuline humaine", "100 UI/ml", "Injectable", "Flacon 10ml", 7800, "INS-MIX", "Antidiabétique", "prescription", "exempt", 5500),
                     ("Oméprazole 20mg", "Oméprazole", "20mg", "Gélule", "Boîte de 14", 2200, "OME-020", "Gastro", "free", "exempt", 1450),
                     ("Maalox Suspension", "Hydroxyde Al/Mg", "250ml", "Suspension", "Flacon", 3100, "MAA-250", "Gastro", "free", "exempt", 2100),
+                    ("Smecta 3g", "Diosmectite", "3g", "Sachet", "Boîte de 10", 2500, "SME-003", "Gastro", "free", "exempt", 1700),
+                    ("Imodium 2mg", "Lopéramide", "2mg", "Gélule", "Boîte de 12", 2400, "IMO-002", "Gastro", "free", "exempt", 1600),
+                    ("Vogalène Lyoc 7.5mg", "Métopimazine", "7.5mg", "Lyophilisat", "Boîte de 16", 3600, "VOG-75", "Gastro", "free", "exempt", 2500),
+                    ("Gaviscon Menthe", "Alginate de sodium", "10ml", "Sachet", "Boîte de 24", 4200, "GAV-24", "Gastro", "free", "exempt", 2950),
                     ("Vitamine C 1000mg", "Acide ascorbique", "1000mg", "Effervescent", "Tube de 20", 1500, "VIT-C1", "Vitamines", "free", "exempt", 980),
+                    ("Fer + Acide Folique", "Sulfate ferreux", "200mg", "Comprimé", "Boîte de 30", 1100, "FER-AF", "Vitamines", "free", "exempt", 700),
+                    ("Alvityl Sirop", "Multivitamines", "150ml", "Sirop", "Flacon", 4900, "ALV-150", "Vitamines", "free", "exempt", 3400),
+                    ("Calcium Sandoz 500mg", "Calcium", "500mg", "Effervescent", "Tube de 20", 3800, "CAL-500", "Vitamines", "free", "exempt", 2600),
+                    ("Magné B6", "Magnésium + Vit B6", "470mg", "Comprimé", "Boîte de 50", 4500, "MAG-B6", "Vitamines", "free", "exempt", 3100),
                     ("Sirop Doliprane Pédiatrique", "Paracétamol", "2.4%", "Sirop", "Flacon 100ml", 1900, "DOL-PED", "Pédiatrie", "free", "exempt", 1300),
+                    ("Coartem Dispersible Enfant", "Artéméther + Luméfantrine", "20/120mg", "Dispersible", "Boîte de 6", 1800, "COA-PED", "Pédiatrie", "prescription", "exempt", 1200),
+                    ("Amoxicilline Sirop 250mg", "Amoxicilline", "250mg/5ml", "Suspension", "Flacon 60ml", 2100, "AMO-PED", "Pédiatrie", "prescription", "exempt", 1450),
+                    ("SRO Sachet Réhydratation", "Sels de réhydratation", "20.5g", "Sachet", "Boîte de 10", 1500, "SRO-10", "Pédiatrie", "free", "exempt", 950),
+                    ("Zinc 20mg Pédiatrique", "Sulfate de zinc", "20mg", "Dispersible", "Boîte de 10", 1200, "ZIN-20", "Pédiatrie", "free", "exempt", 750),
+                    ("Carbocistéine Sirop Enfant", "Carbocistéine", "2%", "Sirop", "Flacon 125ml", 2300, "CAR-PED", "Pédiatrie", "free", "exempt", 1550),
+                    ("Célestène Gouttes 0.05%", "Bétaméthasone", "0.05%", "Gouttes", "Flacon 30ml", 2900, "CEL-GTT", "Pédiatrie", "prescription", "exempt", 2000),
+                    ("Cétirizine 10mg", "Cétirizine", "10mg", "Comprimé", "Boîte de 10", 1600, "CET-010", "Allergie", "free", "exempt", 1050),
+                    ("Loratadine 10mg", "Loratadine", "10mg", "Comprimé", "Boîte de 10", 1500, "LOR-010", "Allergie", "free", "exempt", 980),
+                    ("Ventoline Spray 100µg", "Salbutamol", "100µg", "Aérosol", "Flacon 200 doses", 3500, "VEN-100", "Pneumologie", "prescription", "exempt", 2400),
+                    ("Humex Rhume", "Paracétamol + Pseudoéphédrine", "500mg", "Comprimé", "Boîte de 16", 2800, "HUM-RH", "ORL", "free", "exempt", 1900),
+                    ("Physiomer Spray Nasal", "Eau de mer", "135ml", "Spray", "Flacon", 3900, "PHY-135", "ORL", "free", "taxable", 2700),
+                    ("Strepsils Miel Citron", "Amylmétacrésol", "24 pastilles", "Pastille", "Boîte de 24", 2400, "STR-24", "ORL", "free", "exempt", 1650),
+                    ("Collyre Tobramycine", "Tobramycine", "0.3%", "Collyre", "Flacon 5ml", 3200, "TOB-005", "Ophtalmologie", "prescription", "exempt", 2200),
+                    ("Fucidine Crème 2%", "Acide fusidique", "2%", "Crème", "Tube 15g", 3400, "FUC-015", "Dermatologie", "prescription", "exempt", 2350),
+                    ("Diprosone Crème 0.05%", "Bétaméthasone", "0.05%", "Crème", "Tube 30g", 3100, "DIP-030", "Dermatologie", "prescription", "exempt", 2150),
+                    ("Kétoconazole Crème 2%", "Kétoconazole", "2%", "Crème", "Tube 15g", 1900, "KET-CR", "Dermatologie", "free", "exempt", 1250),
+                    ("Albendazole 400mg", "Albendazole", "400mg", "Comprimé", "Boîte de 1", 900, "ALB-400", "Antiparasitaire", "free", "exempt", 550),
+                    ("Mébendazole 100mg", "Mébendazole", "100mg", "Comprimé", "Boîte de 6", 1000, "MEB-100", "Antiparasitaire", "free", "exempt", 600),
                     ("Sérum Physiologique 0.9%", "Chlorure de sodium", "0.9%", "Flacon", "500ml", 1200, "SER-500", "Soins", "free", "exempt", 750),
                     ("Bétadine Jaune 125ml", "Povidone iodée", "10%", "Solution", "Flacon 125ml", 2400, "BET-125", "Antiseptique", "free", "taxable", 1650),
                     ("Gel Hydroalcoolique 500ml", "Éthanol", "70%", "Gel", "Flacon pompe", 3000, "GEL-500", "Parapharmacie", "free", "taxable", 1950),
                     ("Compresses Stériles 10x10", "Coton gaze", "10x10cm", "Boîte", "Boîte de 10", 1400, "CMP-10", "Parapharmacie", "free", "taxable", 900),
                     ("Bande Velpeau 10cm", "Coton", "10cm", "Rouleau", "Unité", 900, "BND-10", "Parapharmacie", "free", "taxable", 550),
                     ("Tensiomètre Électronique Bras", "Dispositif médical", "Brassard", "Appareil", "Boîte", 28500, "TEN-01", "Parapharmacie", "free", "taxable", 21000),
+                    ("Thermomètre Digital", "Dispositif médical", "Digital", "Appareil", "Unité", 3500, "THE-01", "Parapharmacie", "free", "taxable", 2200),
+                    ("Glucomètre + 25 Bandelettes", "Dispositif médical", "Kit", "Appareil", "Boîte", 24000, "GLU-KIT", "Parapharmacie", "free", "taxable", 17500),
+                    ("Test Rapide Paludisme TDR", "Diagnostic", "Cassette", "Test", "Unité", 1000, "TDR-PAL", "Parapharmacie", "free", "taxable", 600),
+                    ("Test de Grossesse Bandelette", "Diagnostic", "HCG", "Test", "Unité", 1000, "HCG-01", "Parapharmacie", "free", "taxable", 550),
+                    ("Préservatifs Boîte de 12", "Latex", "Boîte", "Protection", "Boîte de 12", 2000, "PRE-12", "Parapharmacie", "free", "taxable", 1200),
+                    ("Lait Hydratant Bébé 500ml", "Cosmétique", "500ml", "Lait", "Flacon", 5500, "LAI-BEB", "Parapharmacie", "free", "taxable", 3800),
+                    ("Crème Solaire SPF50+", "Protection solaire", "50ml", "Crème", "Tube", 8500, "SOL-50", "Parapharmacie", "free", "taxable", 6000),
+                    ("Brosse à Dents Souple + Dentifrice", "Hygiène buccale", "Kit", "Hygiène", "Lot", 2500, "DEN-KIT", "Parapharmacie", "free", "taxable", 1600),
+                    ("Gants d'Examen Latex (Boîte 100)", "Latex", "Moyen", "Boîte", "Boîte de 100", 6500, "GAN-100", "Parapharmacie", "free", "taxable", 4500),
+                    ("Seringue Stérile 5ml (Lot 10)", "Polypropylène", "5ml", "Seringue", "Lot de 10", 1500, "SER-5ML", "Parapharmacie", "free", "taxable", 900),
                     ("Tramadol 50mg", "Tramadol", "50mg", "Gélule", "Boîte de 10", 2600, "TRA-050", "Antalgique Palier 2", "psychotropic", "exempt", 1700),
                     ("Rivotril 2mg", "Clonazépam", "2mg", "Comprimé", "Boîte de 40", 4200, "RIV-002", "Psychotrope", "psychotropic", "exempt", 2900)
                 ]
                 for idx, (nm, dci, dos, frm, pck, pr, rf, cat, reg, vat, cost) in enumerate(cameroon_catalog, start=10):
+                    min_stk = 10
                     did = c.execute("""
-                        INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, category, prescription_regime, vat_regime, purchase_price, approved_price)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """, (ph_a_id, nm, dci, dos, frm, pck, pr, rf, f"6940{idx:03d}", cat, reg, vat, cost, pr)).lastrowid
-                    exp_m = "2027-09" if idx % 4 != 0 else "2026-12"
-                    qty = 45 if idx % 5 != 0 else 4
+                        INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, category, prescription_regime, vat_regime, purchase_price, approved_price, min_stock)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (ph_a_id, nm, dci, dos, frm, pck, pr, rf, f"6940{idx:03d}", cat, reg, vat, cost, pr, min_stk)).lastrowid
+                    # Lots variés : périmé (2026-09), <=30j (2026-12), <=90j (2027-02), sain (2027-10), et sous le seuil
+                    if idx % 11 == 0:
+                        exp_m, qty = "2026-09", 6
+                    elif idx % 7 == 0:
+                        exp_m, qty = "2026-12", 18
+                    elif idx % 5 == 0:
+                        exp_m, qty = "2027-02", 25
+                    elif idx % 6 == 0:
+                        exp_m, qty = "2027-10", 4
+                    else:
+                        exp_m, qty = "2027-10", 45
                     c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
-                              (ph_a_id, b_a1, did, f"LT-CM-{idx}", exp_m, parse_expiry(exp_m).isoformat(), qty, cost))
+                              (ph_a_id, b_a1, did, f"LT-CM-{idx}A", exp_m, parse_expiry(exp_m).isoformat(), qty, cost))
+                    if idx % 3 == 0:
+                        c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
+                                  (ph_a_id, b_a1, did, f"LT-CM-{idx}B", "2028-03", parse_expiry("2028-03").isoformat(), 30, cost))
+
+            # 3 mois d'historique de ventes démo + réceptions + écart de caisse + ajustement en attente
+            if c.execute("SELECT COUNT(*) FROM sales WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 10:
+                free_drugs = c.execute("SELECT id, name, price, purchase_price, vat_regime FROM drugs WHERE pharmacy_id=? AND prescription_regime='free' LIMIT 15", (ph_a_id,)).fetchall()
+                cust_ids = [r["id"] for r in c.execute("SELECT id FROM customers WHERE pharmacy_id=? LIMIT 5", (ph_a_id,)).fetchall()]
+                cid_user = caissier1_row["id"] if caissier1_row else owner_row["id"]
+                methods = ["cash", "orange_money", "mtn_momo", "card", "cash"]
+                today_d = dt.date.today()
+                for s_idx in range(1, 37):
+                    days_ago = (s_idx * 2) % 85
+                    s_date = (today_d - dt.timedelta(days=days_ago)).isoformat() + "T11:30:00+01:00"
+                    dr = free_drugs[s_idx % len(free_drugs)]
+                    qty = (s_idx % 3) + 1
+                    tot = dr["price"] * qty
+                    meth = methods[s_idx % len(methods)]
+                    ins_id = ins_rows[0]["id"] if (s_idx % 6 == 0 and ins_rows) else None
+                    ins_part = int(tot * 0.8) if ins_id else 0
+                    pat_part = tot - ins_part
+                    lot_row = c.execute("SELECT id FROM lots WHERE pharmacy_id=? AND drug_id=? LIMIT 1", (ph_a_id, dr["id"])).fetchone()
+                    lot_id_val = lot_row["id"] if lot_row else 1
+                    sid_sale = c.execute("""
+                        INSERT INTO sales(pharmacy_id, branch_id, receipt_no, idem, total, total_cost, method, paid, change, user_id, customer_id, insurer_id, insurer_part, patient_part, ts)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (ph_a_id, b_a1, f"FAC-DEMO-{s_idx:04d}", f"DEMO-SALE-{s_idx}", tot, (dr["purchase_price"] or 0) * qty,
+                          meth, pat_part, 0, cid_user, cust_ids[s_idx % len(cust_ids)] if cust_ids else None, ins_id, ins_part, pat_part, s_date)).lastrowid
+                    c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, label) VALUES(?,?,?,?,?,?,?,?)",
+                              (sid_sale, ph_a_id, dr["id"], lot_id_val, qty, dr["price"], dr["purchase_price"] or 0, dr["name"]))
+
+                # Réceptions Laborex & UbiPharm (dont 1 avec écart de prix)
+                c.execute("""
+                    INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
+                    VALUES(?, ?, 'Laborex Cameroun', 'BL-LAB-2026-01', 'FA-LAB-01', 145000, 'accepted', ?, '[]', ?)
+                """, (ph_a_id, b_a1, magasinier_row["id"] if magasinier_row else cid_user, now()))
+                c.execute("""
+                    INSERT INTO goods_receipts(pharmacy_id, branch_id, supplier_name, bl_number, invoice_number, total_amount, status, user_id, items_json, created_at)
+                    VALUES(?, ?, 'UbiPharm Cameroun', 'BL-UBI-2026-02', 'FA-UBI-02', 92500, 'accepted', ?, ?, ?)
+                """, (ph_a_id, b_a1, magasinier_row["id"] if magasinier_row else cid_user, _json.dumps([{"drug_name": "Doliprane 1000mg", "price_diff": 120}]), now()))
+
+                # 1 écart de caisse historique + 1 demande d'ajustement en attente
+                c.execute("""
+                    INSERT INTO cash_closings(pharmacy_id, branch_id, user_id, date_str, initial_cash, counted_cash, theoretical_cash, diff_cash, total_om, total_card, total_day, ts)
+                    VALUES(?,?,?,?, 50000, 73500, 75000, -1500, 12000, 0, 37000, ?)
+                """, (ph_a_id, b_a1, cid_user, (today_d - dt.timedelta(days=1)).isoformat(), now()))
+                first_lot = c.execute("SELECT id FROM lots WHERE pharmacy_id=? LIMIT 1", (ph_a_id,)).fetchone()
+                if first_lot and magasinier_row:
+                    c.execute("""
+                        INSERT INTO approval_requests(pharmacy_id, branch_id, user_id, request_type, target_id, payload_json, reason, status, created_at)
+                        VALUES(?,?,?,?,?,?,?, 'pending', ?)
+                    """, (ph_a_id, b_a1, magasinier_row["id"], "stock_adjustment", first_lot["id"],
+                          _json.dumps({"lot_id": first_lot["id"], "qty_delta": -1, "reason_code": "casse", "note": "Flacon endommagé en rayon"}),
+                          "[CASSE] Flacon endommagé en rayon (-1 unité)", now()))
+
+
+def reset_demo_database(db_path):
+    """Réinitialise proprement la base de démonstration (usage nocturne / DEMO_MODE)."""
+    import os
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    c = schema.connect(db_path)
+    seed_enterprise_data(c)
+    c.close()

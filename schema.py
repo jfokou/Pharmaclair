@@ -387,6 +387,8 @@ CREATE TABLE IF NOT EXISTS prescriptions(
   refills_left INT,
   expiry_date TEXT,
   status TEXT DEFAULT 'active',
+  items_json TEXT DEFAULT '[]',
+  photo_data TEXT DEFAULT '',
   ts TEXT
 );
 
@@ -747,6 +749,8 @@ def run_migrations(c):
         _add_col_if_missing(c, "purchase_orders", "supplier_name", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "purchase_orders", "notes", "TEXT DEFAULT ''")
 
+        _add_col_if_missing(c, "prescriptions", "items_json", "TEXT DEFAULT '[]'")
+        _add_col_if_missing(c, "prescriptions", "photo_data", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "user_logins", "pharmacy_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "movements", "branch_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "cash_closings", "branch_id", "INT DEFAULT NULL")
