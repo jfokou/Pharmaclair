@@ -553,6 +553,32 @@ CREATE TABLE IF NOT EXISTS operational_notifications(
   created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS psychotropic_register(
+  id INTEGER PRIMARY KEY,
+  pharmacy_id INT NOT NULL,
+  branch_id INT DEFAULT NULL,
+  sale_id INT NOT NULL,
+  drug_id INT NOT NULL,
+  lot_id INT NOT NULL,
+  qty INT NOT NULL,
+  patient_name TEXT NOT NULL,
+  doctor_name TEXT NOT NULL,
+  prescription_date TEXT NOT NULL,
+  register_no TEXT NOT NULL,
+  user_id INT NOT NULL,
+  ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS insurers(
+  id INTEGER PRIMARY KEY,
+  pharmacy_id INT NOT NULL,
+  name TEXT NOT NULL,
+  default_coverage_pct INT DEFAULT 80,
+  phone TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  active INT DEFAULT 1
+);
+
 -- Index d'isolation multi-tenant pour hautes performances
 CREATE INDEX IF NOT EXISTS idx_drugs_ph ON drugs(pharmacy_id);
 CREATE INDEX IF NOT EXISTS idx_lots_ph_drug ON lots(pharmacy_id, drug_id);
@@ -590,7 +616,18 @@ def run_migrations(c):
             "trial_ends_at": "TEXT DEFAULT ''",
             "grace_period_days": "INT DEFAULT 7",
             "sales_rep_id": "INT DEFAULT NULL",
-            "created_at": "TEXT DEFAULT ''"
+            "created_at": "TEXT DEFAULT ''",
+            "allow_cashier_receive": "INT DEFAULT 0",
+            "branches_enabled": "INT DEFAULT 0",
+            "vat_rate": "REAL DEFAULT 19.25",
+            "expiry_crit_days": "INT DEFAULT 30",
+            "expiry_warn_days": "INT DEFAULT 90",
+            "owner_name": "TEXT DEFAULT ''",
+            "ordre_no": "TEXT DEFAULT ''",
+            "opening_auth": "TEXT DEFAULT ''",
+            "whatsapp": "TEXT DEFAULT ''",
+            "opening_hours": "TEXT DEFAULT '07h30 - 21h00'",
+            "logo_url": "TEXT DEFAULT ''"
         }
         for k, v in ph_cols.items():
             _add_col_if_missing(c, "pharmacies", k, v)
@@ -601,6 +638,7 @@ def run_migrations(c):
         _add_col_if_missing(c, "users", "custom_role_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "users", "mfa_enabled", "INT DEFAULT 0")
         _add_col_if_missing(c, "users", "mfa_secret", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "users", "otp_phone", "TEXT DEFAULT ''")
 
         _add_col_if_missing(c, "sessions", "pharmacy_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "sessions", "branch_id", "INT DEFAULT NULL")
@@ -616,6 +654,13 @@ def run_migrations(c):
         _add_col_if_missing(c, "drugs", "min_stock", "INT DEFAULT 10")
         _add_col_if_missing(c, "drugs", "max_stock", "INT DEFAULT 200")
         _add_col_if_missing(c, "drugs", "reorder_threshold", "INT DEFAULT 15")
+        _add_col_if_missing(c, "drugs", "prescription_regime", "TEXT DEFAULT 'free'")
+        _add_col_if_missing(c, "drugs", "vat_regime", "TEXT DEFAULT 'exempt'")
+        _add_col_if_missing(c, "drugs", "purchase_price", "INT DEFAULT 0")
+        _add_col_if_missing(c, "drugs", "approved_price", "INT DEFAULT 0")
+        _add_col_if_missing(c, "drugs", "cold_chain", "INT DEFAULT 0")
+        _add_col_if_missing(c, "drugs", "main_supplier", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "drugs", "active", "INT DEFAULT 1")
 
         _add_col_if_missing(c, "lots", "branch_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "lots", "purchase_cost", "INT DEFAULT 0")
@@ -628,12 +673,28 @@ def run_migrations(c):
         _add_col_if_missing(c, "sales", "discount", "INT DEFAULT 0")
         _add_col_if_missing(c, "sales", "payment_status", "TEXT DEFAULT 'provider_confirmed'")
         _add_col_if_missing(c, "sales", "is_offline", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sales", "insurer_id", "INT DEFAULT NULL")
+        _add_col_if_missing(c, "sales", "insurer_part", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sales", "patient_part", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sales", "insurer_paid", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sales", "momo_operator", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "sales", "payment_ref", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "sales", "vat_amount", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sales", "status", "TEXT DEFAULT 'completed'")
 
         _add_col_if_missing(c, "sale_lines", "pharmacy_id", "INT DEFAULT 1")
         _add_col_if_missing(c, "sale_lines", "unit_cost", "INT DEFAULT 0")
+        _add_col_if_missing(c, "sale_lines", "vat_regime", "TEXT DEFAULT 'exempt'")
 
         _add_col_if_missing(c, "customers", "allergies", "TEXT DEFAULT ''")
         _add_col_if_missing(c, "customers", "insurance_info", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "customers", "insurer_id", "INT DEFAULT NULL")
+        _add_col_if_missing(c, "customers", "insured_number", "TEXT DEFAULT ''")
+
+        _add_col_if_missing(c, "goods_receipts", "invoice_number", "TEXT DEFAULT ''")
+        _add_col_if_missing(c, "goods_receipts", "total_amount", "INT DEFAULT 0")
+
+        _add_col_if_missing(c, "expenses", "frequency", "TEXT DEFAULT 'ponctuelle'")
 
         _add_col_if_missing(c, "audit", "branch_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "audit", "device_uuid", "TEXT DEFAULT ''")
@@ -646,6 +707,21 @@ def run_migrations(c):
         _add_col_if_missing(c, "cash_closings", "branch_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "expenses", "branch_id", "INT DEFAULT NULL")
         _add_col_if_missing(c, "device_enrollments", "branch_id", "INT DEFAULT NULL")
+
+        # Migration corrective P0.1 : synchroniser expiry_date avec expiry (fin du mois pour AAAA-MM)
+        import calendar
+        lots_rows = c.execute("SELECT id, expiry, expiry_date FROM lots").fetchall()
+        for lr in lots_rows:
+            exp_raw = (lr["expiry"] or "").strip()
+            if len(exp_raw) == 7 and "-" in exp_raw:
+                try:
+                    y, m = int(exp_raw[:4]), int(exp_raw[5:7])
+                    last_day = calendar.monthrange(y, m)[1]
+                    expected_ed = f"{y:04d}-{m:02d}-{last_day:02d}"
+                    if lr["expiry_date"] != expected_ed:
+                        c.execute("UPDATE lots SET expiry_date=? WHERE id=?", (expected_ed, lr["id"]))
+                except Exception:
+                    pass
 
 def connect(path=":memory:"):
     c = sqlite3.connect(path, isolation_level=None, timeout=15, check_same_thread=False)

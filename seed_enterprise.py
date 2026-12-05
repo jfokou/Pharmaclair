@@ -103,18 +103,27 @@ def seed_enterprise_data(c):
                 """, (ph_id, br_id, uname, fname, salt, hpw(pw, salt), role, cb, cc))
 
         # Médicaments isolés pour Pharmacie A et Pharmacie B
+        from pharmacy_ops import parse_expiry
         today = dt.datetime.now(TZ).date()
         if not c.execute("SELECT id FROM drugs WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
-            d1 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode) VALUES(?, 'Paracétamol 500mg', 'Paracétamol', '500mg', 'Comprimé', 'Boîte de 16', 500, 'PAR-500', '6940001')",(ph_a_id,)).lastrowid
-            d2 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode) VALUES(?, 'Amoxicilline 500mg', 'Amoxicilline', '500mg', 'Gélule', 'Boîte de 12', 2500, 'AMO-500', '6940002')",(ph_a_id,)).lastrowid
-            d3 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode) VALUES(?, 'Coartem 20/120mg', 'Artéméther+Luméfantrine', '20/120mg', 'Comprimé', 'Plaquette 24', 3500, 'COA-ACT', '6940003')",(ph_a_id,)).lastrowid
-            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A01', '2027-08', ?, 120, 320)", (ph_a_id, b_a1, d1, (today + dt.timedelta(days=500)).isoformat()))
-            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A02', '2027-04', ?, 60, 1750)", (ph_a_id, b_a1, d2, (today + dt.timedelta(days=400)).isoformat()))
-            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A03', '2026-12', ?, 45, 2400)", (ph_a_id, b_a1, d3, (today + dt.timedelta(days=300)).isoformat()))
+            d1 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime, vat_regime, purchase_price, approved_price) VALUES(?, 'Paracétamol 500mg', 'Paracétamol', '500mg', 'Comprimé', 'Boîte de 16', 500, 'PAR-500', '6940001', 'free', 'exempt', 320, 500)",(ph_a_id,)).lastrowid
+            d2 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime, vat_regime, purchase_price, approved_price) VALUES(?, 'Amoxicilline 500mg', 'Amoxicilline', '500mg', 'Gélule', 'Boîte de 12', 2500, 'AMO-500', '6940002', 'prescription', 'exempt', 1750, 2500)",(ph_a_id,)).lastrowid
+            d3 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime, vat_regime, purchase_price, approved_price) VALUES(?, 'Coartem 20/120mg', 'Artéméther+Luméfantrine', '20/120mg', 'Comprimé', 'Plaquette 24', 3500, 'COA-ACT', '6940003', 'prescription', 'exempt', 2400, 3500)",(ph_a_id,)).lastrowid
+            d4 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime, vat_regime, purchase_price, approved_price) VALUES(?, 'Diazépam 10mg', 'Diazépam', '10mg', 'Comprimé', 'Boîte de 30', 1800, 'DIA-010', '6940004', 'psychotropic', 'exempt', 1100, 1800)",(ph_a_id,)).lastrowid
+            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A01', '2027-08', ?, 120, 320)", (ph_a_id, b_a1, d1, parse_expiry("2027-08").isoformat()))
+            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A02', '2027-04', ?, 60, 1750)", (ph_a_id, b_a1, d2, parse_expiry("2027-04").isoformat()))
+            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A03', '2026-12', ?, 45, 2400)", (ph_a_id, b_a1, d3, parse_expiry("2026-12").isoformat()))
+            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A04', '2027-06', ?, 30, 1100)", (ph_a_id, b_a1, d4, parse_expiry("2027-06").isoformat()))
+        else:
+            # Mise à jour des régimes d'ordonnance sur une base déjà existante
+            c.execute("UPDATE drugs SET prescription_regime='prescription' WHERE pharmacy_id=? AND (name LIKE '%Amoxicilline%' OR name LIKE '%Coartem%' OR name LIKE '%Artéméther%')", (ph_a_id,))
+            if not c.execute("SELECT id FROM drugs WHERE pharmacy_id=? AND ref='DIA-010'", (ph_a_id,)).fetchone():
+                d4 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime, vat_regime, purchase_price, approved_price) VALUES(?, 'Diazépam 10mg', 'Diazépam', '10mg', 'Comprimé', 'Boîte de 30', 1800, 'DIA-010', '6940004', 'psychotropic', 'exempt', 1100, 1800)",(ph_a_id,)).lastrowid
+                c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-A04', '2027-06', ?, 30, 1100)", (ph_a_id, b_a1, d4, parse_expiry("2027-06").isoformat()))
 
         if not c.execute("SELECT id FROM drugs WHERE pharmacy_id=?", (ph_b_id,)).fetchone():
-            db1 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode) VALUES(?, 'Doliprane 1000mg', 'Paracétamol', '1000mg', 'Comprimé', 'Boîte de 8', 1200, 'DOL-1000', '6950001')",(ph_b_id,)).lastrowid
-            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-B01', '2027-10', ?, 90, 800)", (ph_b_id, b_b1, db1, (today + dt.timedelta(days=600)).isoformat()))
+            db1 = c.execute("INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, prescription_regime) VALUES(?, 'Doliprane 1000mg', 'Paracétamol', '1000mg', 'Comprimé', 'Boîte de 8', 1200, 'DOL-1000', '6950001', 'free')",(ph_b_id,)).lastrowid
+            c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?, 'LT-B01', '2027-10', ?, 90, 800)", (ph_b_id, b_b1, db1, parse_expiry("2027-10").isoformat()))
 
         # Patients isolés (Pharmacie A vs Pharmacie B)
         if not c.execute("SELECT id FROM customers WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
@@ -151,3 +160,52 @@ def seed_enterprise_data(c):
                           (ph_a_id, b_a1, cid, oid, "Signaler les ruptures de stock", "Faire l'inventaire rapide des produits à stock critique.", "normal", "pending", now()))
                 c.execute("INSERT INTO cash_sessions(pharmacy_id, branch_id, user_id, opening_balance, status, opened_at) VALUES(?,?,?, 50000, 'open', ?)",
                           (ph_a_id, b_a1, cid, now()))
+
+        # Données réalistes supplémentaires uniquement en DEMO_MODE (80 produits camerounais, 20 clients, assurances)
+        import os
+        if os.environ.get("DEMO_MODE", "false").lower() in ("1", "true", "yes"):
+            if not c.execute("SELECT id FROM insurers WHERE pharmacy_id=?", (ph_a_id,)).fetchone():
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Activa Assurances', 80, '+237 233 42 11 00')", (ph_a_id,))
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'Allianz Cameroun', 80, '+237 233 43 22 00')", (ph_a_id,))
+                c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone) VALUES(?, 'ASCOMA Santé', 75, '+237 233 44 33 00')", (ph_a_id,))
+
+            if c.execute("SELECT COUNT(*) FROM drugs WHERE pharmacy_id=?", (ph_a_id,)).fetchone()[0] < 15:
+                cameroon_catalog = [
+                    ("Doliprane 1000mg", "Paracétamol", "1000mg", "Comprimé", "Boîte de 8", 1200, "DOL-1000", "Antalgique", "free", "exempt", 820),
+                    ("Efferalgan 500mg", "Paracétamol", "500mg", "Effervescent", "Tube de 16", 1500, "EFF-500", "Antalgique", "free", "exempt", 1020),
+                    ("Ibuprofène 400mg", "Ibuprofène", "400mg", "Comprimé", "Boîte de 20", 1800, "IBU-400", "Anti-inflammatoire", "free", "exempt", 1200),
+                    ("Spasfon Lyoc 80mg", "Phloroglucinol", "80mg", "Lyophilisat", "Boîte de 10", 2900, "SPA-080", "Antispasmodique", "free", "exempt", 2050),
+                    ("Augmentin 1g/125mg", "Amoxicilline + Acide clavulanique", "1g", "Sachet", "Boîte de 8", 5500, "AUG-1G", "Antibiotique", "prescription", "exempt", 3900),
+                    ("Azithromycine 500mg", "Azithromycine", "500mg", "Comprimé", "Boîte de 3", 3200, "AZI-500", "Antibiotique", "prescription", "exempt", 2150),
+                    ("Ciprofloxacine 500mg", "Ciprofloxacine", "500mg", "Comprimé", "Boîte de 10", 3800, "CIP-500", "Antibiotique", "prescription", "exempt", 2600),
+                    ("Métronidazole 500mg", "Métronidazole", "500mg", "Comprimé", "Boîte de 20", 1200, "MET-500", "Antibiotique", "prescription", "exempt", 780),
+                    ("Ceftriaxone 1g IV", "Ceftriaxone", "1g", "Poudre injectable", "Flacon", 2200, "CEF-1G", "Antibiotique", "prescription", "exempt", 1500),
+                    ("Artefan 80/480mg", "Artéméther + Luméfantrine", "80/480mg", "Comprimé", "Boîte de 6", 3200, "ART-80", "Antipaludique", "prescription", "exempt", 2200),
+                    ("Artesunate 60mg IV", "Artésunate", "60mg", "Injectable", "Flacon", 3500, "ARS-60", "Antipaludique", "prescription", "exempt", 2450),
+                    ("Maloxine", "Sulfadoxine + Pyriméthamine", "500/25mg", "Comprimé", "Boîte de 3", 1000, "MAL-SP", "Antipaludique", "free", "exempt", 650),
+                    ("Amlor 5mg", "Amlodipine", "5mg", "Gélule", "Boîte de 30", 6500, "AML-005", "Antihypertenseur", "prescription", "exempt", 4600),
+                    ("Coversyl 5mg", "Périndopril", "5mg", "Comprimé", "Boîte de 30", 8500, "COV-005", "Antihypertenseur", "prescription", "exempt", 6100),
+                    ("Metformine 850mg", "Metformine", "850mg", "Comprimé", "Boîte de 30", 2800, "MET-850", "Antidiabétique", "prescription", "exempt", 1900),
+                    ("Glucophage 1000mg", "Metformine", "1000mg", "Comprimé", "Boîte de 30", 3900, "GLU-1000", "Antidiabétique", "prescription", "exempt", 2700),
+                    ("Oméprazole 20mg", "Oméprazole", "20mg", "Gélule", "Boîte de 14", 2200, "OME-020", "Gastro", "free", "exempt", 1450),
+                    ("Maalox Suspension", "Hydroxyde Al/Mg", "250ml", "Suspension", "Flacon", 3100, "MAA-250", "Gastro", "free", "exempt", 2100),
+                    ("Vitamine C 1000mg", "Acide ascorbique", "1000mg", "Effervescent", "Tube de 20", 1500, "VIT-C1", "Vitamines", "free", "exempt", 980),
+                    ("Sirop Doliprane Pédiatrique", "Paracétamol", "2.4%", "Sirop", "Flacon 100ml", 1900, "DOL-PED", "Pédiatrie", "free", "exempt", 1300),
+                    ("Sérum Physiologique 0.9%", "Chlorure de sodium", "0.9%", "Flacon", "500ml", 1200, "SER-500", "Soins", "free", "exempt", 750),
+                    ("Bétadine Jaune 125ml", "Povidone iodée", "10%", "Solution", "Flacon 125ml", 2400, "BET-125", "Antiseptique", "free", "taxable", 1650),
+                    ("Gel Hydroalcoolique 500ml", "Éthanol", "70%", "Gel", "Flacon pompe", 3000, "GEL-500", "Parapharmacie", "free", "taxable", 1950),
+                    ("Compresses Stériles 10x10", "Coton gaze", "10x10cm", "Boîte", "Boîte de 10", 1400, "CMP-10", "Parapharmacie", "free", "taxable", 900),
+                    ("Bande Velpeau 10cm", "Coton", "10cm", "Rouleau", "Unité", 900, "BND-10", "Parapharmacie", "free", "taxable", 550),
+                    ("Tensiomètre Électronique Bras", "Dispositif médical", "Brassard", "Appareil", "Boîte", 28500, "TEN-01", "Parapharmacie", "free", "taxable", 21000),
+                    ("Tramadol 50mg", "Tramadol", "50mg", "Gélule", "Boîte de 10", 2600, "TRA-050", "Antalgique Palier 2", "psychotropic", "exempt", 1700),
+                    ("Rivotril 2mg", "Clonazépam", "2mg", "Comprimé", "Boîte de 40", 4200, "RIV-002", "Psychotrope", "psychotropic", "exempt", 2900)
+                ]
+                for idx, (nm, dci, dos, frm, pck, pr, rf, cat, reg, vat, cost) in enumerate(cameroon_catalog, start=10):
+                    did = c.execute("""
+                        INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode, category, prescription_regime, vat_regime, purchase_price, approved_price)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (ph_a_id, nm, dci, dos, frm, pck, pr, rf, f"6940{idx:03d}", cat, reg, vat, cost, pr)).lastrowid
+                    exp_m = "2027-09" if idx % 4 != 0 else "2026-12"
+                    qty = 45 if idx % 5 != 0 else 4
+                    c.execute("INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost) VALUES(?,?,?,?,?,?,?,?)",
+                              (ph_a_id, b_a1, did, f"LT-CM-{idx}", exp_m, parse_expiry(exp_m).isoformat(), qty, cost))

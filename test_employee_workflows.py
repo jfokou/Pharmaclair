@@ -42,21 +42,20 @@ class TestEmployeeOperationalWorkflows(unittest.TestCase):
         self.assertEqual(rcpt["total"], drug["price"] * 2)
         self.assertEqual(rcpt["cashier"], "caissier1")
 
-    def test_03_04_cashier_receives_supplier_delivery_multiple_batches_without_owner_or_cost_access(self):
-        drug = self.conn.execute("SELECT id FROM drugs WHERE pharmacy_id=? LIMIT 1", (self.cashier_a["pharmacy_id"],)).fetchone()
-        res = pharmacy_ops.receive_supplier_delivery(self.conn, self.cashier_a, {
+    def test_03_04_stock_manager_receives_supplier_delivery_multiple_batches_without_owner(self):
+        drug = self.conn.execute("SELECT id FROM drugs WHERE pharmacy_id=? LIMIT 1", (self.stock_a["pharmacy_id"],)).fetchone()
+        res = pharmacy_ops.receive_supplier_delivery(self.conn, self.stock_a, {
             "supplier_name": "Laborex Cameroun",
-            "bl_number": "BL-CASH-001",
+            "bl_number": "BL-STK-001",
             "items": [
-                {"drug_id": drug["id"], "lot_no": "LT-MULTI-1", "expiry": "2027-05", "qty": 20, "purchase_cost": 9999, "storage_location": "Étagère A2"},
-                {"drug_id": drug["id"], "lot_no": "LT-MULTI-2", "expiry": "2028-01", "qty": 30, "purchase_cost": 8888, "storage_location": "Étagère A3"}
+                {"drug_id": drug["id"], "lot_no": "LT-MULTI-1", "expiry": "2027-05", "qty": 20, "purchase_cost": 350, "storage_location": "Étagère A2"},
+                {"drug_id": drug["id"], "lot_no": "LT-MULTI-2", "expiry": "2028-01", "qty": 30, "purchase_cost": 360, "storage_location": "Étagère A3"}
             ]
         })
         self.assertEqual(res["status"], "accepted")
-        # Vérifier que le caissier n'a pas pu injecter un coût d'achat arbitraire (doit être forcé à 0)
         lot1 = self.conn.execute("SELECT purchase_cost, qty FROM lots WHERE lot_no='LT-MULTI-1'").fetchone()
         self.assertEqual(lot1["qty"], 20)
-        self.assertEqual(lot1["purchase_cost"], 0)
+        self.assertEqual(lot1["purchase_cost"], 350)
 
     def test_05_employee_identifies_expiring_medication_without_financial_values(self):
         exp_lots = pharmacy_ops.list_expiring_lots(self.conn, self.cashier_a, days_filter="3650")

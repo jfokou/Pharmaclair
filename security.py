@@ -5,11 +5,25 @@ Garantit le principe de moindre privilège et la séparation stricte Plateforme 
 import hashlib
 import secrets
 import json
+import os
 import datetime as dt
 from schema import DB_LOCK, TZ, now
 
 class Denied(Exception): pass
 class Conflict(Exception): pass
+
+WEAK_PASSWORDS = {"admin123", "123456", "12345678", "password", "caisse123", "stock123", "compta123", "pharmaclair", "azertyui"}
+
+def is_demo_mode():
+    return os.environ.get("DEMO_MODE", "false").lower() in ("1", "true", "yes")
+
+def validate_password_policy(pw):
+    if is_demo_mode():
+        return
+    if not pw or len(pw) < 8:
+        raise Conflict("Politique de sécurité : le mot de passe doit contenir au moins 8 caractères.")
+    if pw.lower() in WEAK_PASSWORDS:
+        raise Conflict("Politique de sécurité : ce mot de passe est trop courant et interdit en production.")
 
 PLATFORM_ROLES = {"superadmin", "sales_rep", "support"}
 PHARMACY_ROLES = {"owner", "pharmacist", "branch_manager", "cashier", "stock", "accountant", "auditor"}
@@ -34,7 +48,7 @@ PHARMACY_PERMS = {
     },
     "cashier": {
         "sell", "stock_view", "own_sales", "return_request", "cash_count",
-        "customers", "prescription_intake", "receive", "count", "tasks", "requests", "notifs"
+        "customers", "prescription_intake", "count", "tasks", "requests", "notifs"
     },
     "stock": {
         "stock_view", "receive", "count", "suppliers_view", "purchase_orders",
@@ -78,6 +92,12 @@ def need_pharmacy(c, u, perm):
         raise Denied("Confidentialité SaaS : Les comptes plateforme n'ont aucun accès aux données opérationnelles privées des officines.")
     if not u.get("pharmacy_id"):
         raise Denied("Aucune organisation officinale associée")
+    if perm == "receive" and u.get("role") == "cashier":
+        with DB_LOCK:
+            row = c.execute("SELECT allow_cashier_receive FROM pharmacies WHERE id=?", (u["pharmacy_id"],)).fetchone()
+            if row and row["allow_cashier_receive"] == 1:
+                return
+        raise Denied("Séparation des tâches : la réception fournisseur est réservée au Magasinier ou au Titulaire.")
     p = get_user_perms(c, u)
     if "pharmacy_all" not in p and perm not in p:
         raise Denied(f"Permission refusée : {perm}")

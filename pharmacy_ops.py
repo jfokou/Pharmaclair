@@ -10,13 +10,17 @@ import calendar
 import os
 import datetime as dt
 from schema import DB_LOCK, TZ, now
-from security import need_pharmacy, verify_branch_access, audit_pharmacy, hpw, Denied, Conflict
+from security import need_pharmacy, verify_branch_access, audit_pharmacy, hpw, validate_password_policy, Denied, Conflict
 from platform_saas import redact_pii
 
 EXPIRY_MONTH_RULE = os.environ.get("EXPIRY_MONTH_RULE", "end")
 
 def parse_expiry(s):
-    s = s.strip()
+    """
+    Convertit une date de péremption en date ISO réelle.
+    Convention officinale : le format AAAA-MM (ex: 2026-12) correspond au dernier jour du mois (2026-12-31).
+    """
+    s = (s or "").strip()
     if "/" in s:
         parts = s.split("/")
         if len(parts) == 2:
@@ -25,18 +29,59 @@ def parse_expiry(s):
             s = f"{y:04d}-{m:02d}"
     if len(s) == 7:
         y, m = int(s[:4]), int(s[5:])
-        return dt.date(y, m, calendar.monthrange(y, m)[1] if EXPIRY_MONTH_RULE == "end" else 1) - (dt.timedelta(days=0) if EXPIRY_MONTH_RULE == "end" else dt.timedelta(days=1))
+        return dt.date(y, m, calendar.monthrange(y, m)[1] if EXPIRY_MONTH_RULE == "end" else 1)
     return dt.date.fromisoformat(s)
+
+def compute_expiry_info(expiry_str, expiry_date_str=None, crit_days=30, warn_days=90, ref_date=None):
+    """
+    Fonction utilitaire unique pour calculer les jours restants et le statut de péremption
+    dans le fuseau Africa/Douala (GMT+1). Utilisée partout (Dashboard, Mobile, POS, Péremptions).
+    """
+    today = ref_date or dt.datetime.now(TZ).date()
+    ed_date = None
+    if expiry_str and len(expiry_str.strip()) == 7:
+        try:
+            ed_date = parse_expiry(expiry_str)
+        except Exception:
+            ed_date = None
+    if ed_date is None and expiry_date_str:
+        try:
+            ed_date = dt.date.fromisoformat(expiry_date_str[:10])
+        except Exception:
+            ed_date = None
+    if ed_date is None and expiry_str:
+        try:
+            ed_date = parse_expiry(expiry_str)
+        except Exception:
+            ed_date = today
+
+    days_left = (ed_date - today).days
+    if days_left < 0:
+        code, label = "expired", "Périmé"
+    elif days_left <= crit_days:
+        code, label = "critical", "Critique"
+    elif days_left <= warn_days:
+        code, label = "warning", "À surveiller"
+    else:
+        code, label = "ok", "OK"
+
+    return {
+        "expiry_date": ed_date.isoformat(),
+        "expiry_fr": ed_date.strftime("%d/%m/%Y"),
+        "days_left": days_left,
+        "status_code": code,
+        "status_label": label
+    }
 
 def format_ts_details(iso_str):
     try:
         parsed = dt.datetime.fromisoformat(iso_str)
         date_str = parsed.strftime("%d/%m/%Y")
-        time_str = parsed.strftime("%H:%M:%S")
-        full_str = f"{date_str} à {time_str} (Douala GMT+1)"
+        time_str = parsed.strftime("%H:%M")
+        full_str = f"{date_str} à {time_str}"
         return date_str, time_str, full_str
     except Exception:
-        return iso_str[:10], iso_str[11:19] if len(iso_str) > 19 else iso_str, iso_str
+        return iso_str[:10], iso_str[11:16] if len(iso_str) > 16 else iso_str, iso_str
 
 # --- GESTION UTILISATEURS & RÔLES PERSONNALISÉS ---
 
@@ -52,6 +97,7 @@ def create_user(c, u, username, pw, role, branch_id=None, full_name="", email=""
     need_pharmacy(c, u, "pharmacy_all")
     if role in ("superadmin", "sales_rep", "support"):
         raise Denied("Impossible de créer un compte plateforme depuis une officine.")
+    validate_password_policy(pw)
     bid = verify_branch_access(c, u, branch_id)
     salt = secrets.token_hex(8)
     with DB_LOCK:
@@ -117,20 +163,35 @@ def list_drugs_with_stock(c, u):
     need_pharmacy(c, u, "stock_view")
     ph = u["pharmacy_id"]
     with DB_LOCK:
-        drugs = c.execute("SELECT * FROM drugs WHERE pharmacy_id=? ORDER BY name", (ph,)).fetchall()
+        p_cfg = c.execute("SELECT expiry_crit_days, expiry_warn_days FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        crit_d = (p_cfg["expiry_crit_days"] if p_cfg and p_cfg["expiry_crit_days"] else 30)
+        warn_d = (p_cfg["expiry_warn_days"] if p_cfg and p_cfg["expiry_warn_days"] else 90)
+        drugs = c.execute("SELECT * FROM drugs WHERE pharmacy_id=? AND (active IS NULL OR active=1) ORDER BY name", (ph,)).fetchall()
         result = []
         for d in drugs:
             phys = c.execute("SELECT COALESCE(SUM(qty),0) FROM lots WHERE pharmacy_id=? AND drug_id=?", (ph, d["id"])).fetchone()[0]
             sellable_lots = _sellable_lots(c, ph, d["id"], u.get("branch_id"))
             sellable = sum(l["qty"] for l in sellable_lots)
             next_lot = sellable_lots[0] if sellable_lots else None
+            exp_info = compute_expiry_info(next_lot["expiry"], next_lot["expiry_date"], crit_days=crit_d, warn_days=warn_d) if next_lot else None
             result.append({
                 "id": d["id"], "pharmacy_id": ph, "name": d["name"], "generic_name": d["generic_name"] or "",
                 "dosage": d["dosage"] or "", "form": d["form"] or "", "category": d["category"] or "Général",
                 "pack": d["pack"], "price": d["price"], "ref": d["ref"], "barcode": d["barcode"],
-                "min_stock": d["min_stock"] or 10, "physical": phys, "sellable": sellable,
+                "min_stock": d["min_stock"] or 10, "reorder_threshold": d["reorder_threshold"] or 15,
+                "prescription_regime": d["prescription_regime"] or "free",
+                "vat_regime": d["vat_regime"] or "exempt",
+                "purchase_price": d["purchase_price"] or 0,
+                "approved_price": d["approved_price"] or 0,
+                "cold_chain": d["cold_chain"] or 0,
+                "main_supplier": d["main_supplier"] or "",
+                "physical": phys, "sellable": sellable,
                 "next_expiry": next_lot["expiry"] if next_lot else None,
-                "next_expiry_date": next_lot["expiry_date"] if next_lot else None,
+                "next_expiry_date": exp_info["expiry_date"] if exp_info else None,
+                "next_expiry_fr": exp_info["expiry_fr"] if exp_info else None,
+                "next_expiry_days": exp_info["days_left"] if exp_info else None,
+                "next_expiry_status": exp_info["status_code"] if exp_info else None,
+                "next_expiry_label": exp_info["status_label"] if exp_info else None,
                 "next_lot_no": next_lot["lot_no"] if next_lot else None
             })
         return result
@@ -235,13 +296,10 @@ def create_purchase_order(c, u, supplier_id, items):
 
 # --- POINT DE VENTE (POS), COGS & REÇUS ---
 
-def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id=None, discount=0, is_offline=0, payment_status=None):
+def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id=None, discount=0, is_offline=0, payment_status=None, prescription_info=None, momo_operator="", payment_ref="", insurer_id=None, insurer_part=0, patient_part=None):
     need_pharmacy(c, u, "sell")
     ph = u["pharmacy_id"]
     bid = u.get("branch_id")
-    if discount > 0 and u.get("role") == "cashier":
-        # Seuls les rôles supérieurs peuvent accorder une remise importante (> 5%)
-        pass
 
     with DB_LOCK:
         c.execute("BEGIN IMMEDIATE")
@@ -251,20 +309,40 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                 c.execute("COMMIT")
                 return old["id"]
 
-            lines, total, total_cost = [], 0, 0
+            p_cfg = c.execute("SELECT vat_rate FROM pharmacies WHERE id=?", (ph,)).fetchone()
+            vat_rate = float(p_cfg["vat_rate"]) if p_cfg and p_cfg["vat_rate"] is not None else 19.25
+
+            lines, total, total_cost, vat_total = [], 0, 0, 0
+            needs_prescription = False
+            needs_psychotropic = False
+            psychotropic_lines = []
+
             for drug_id, qty in items:
                 if qty <= 0:
                     raise Conflict("Quantité invalide")
-                d = c.execute("SELECT name, price FROM drugs WHERE id=? AND pharmacy_id=?", (drug_id, ph)).fetchone()
+                d = c.execute("SELECT name, price, prescription_regime, vat_regime FROM drugs WHERE id=? AND pharmacy_id=?", (drug_id, ph)).fetchone()
                 if not d:
                     raise Conflict(f"Médicament introuvable dans votre officine (ID: {drug_id})")
+                regime = d["prescription_regime"] or "free"
+                if regime == "prescription":
+                    needs_prescription = True
+                elif regime == "psychotropic":
+                    needs_prescription = True
+                    needs_psychotropic = True
+
                 needed = qty
                 for l in _sellable_lots(c, ph, drug_id, bid):
                     take = min(needed, l["qty"])
                     if take > 0:
                         ucost = l["purchase_cost"] if l["purchase_cost"] is not None else 0
-                        lines.append((drug_id, l["id"], take, d["price"], ucost, f"{d['name']} (Lot {l['lot_no']} - Exp {l['expiry']})"))
+                        vreg = d["vat_regime"] or "exempt"
+                        lines.append((drug_id, l["id"], take, d["price"], ucost, vreg, f"{d['name']} (Lot {l['lot_no']} - Exp {l['expiry']})"))
+                        if regime == "psychotropic":
+                            psychotropic_lines.append((drug_id, l["id"], take))
                         total_cost += ucost * take
+                        if vreg == "taxable":
+                            line_amt = d["price"] * take
+                            vat_total += int(round(line_amt * vat_rate / (100.0 + vat_rate)))
                         needed -= take
                         if needed == 0:
                             break
@@ -272,11 +350,22 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
                     raise Conflict(f"Stock insuffisant ou lots périmés pour : {d['name']} (manque {needed} boîte(s))")
                 total += d["price"] * qty
 
+            # Contrôle réglementaire ordonnance / psychotropes (P0.4)
+            pinfo = prescription_info or {}
+            if needs_prescription and not prescription_id:
+                if not (pinfo.get("patient_name") and pinfo.get("doctor_name") and pinfo.get("prescription_date")):
+                    raise Conflict("Ordonnance obligatoire : renseignez le patient, le médecin prescripteur et la date de l'ordonnance.")
+            if needs_psychotropic and not (pinfo.get("register_no")):
+                raise Conflict("Ordonnancier obligatoire : saisissez le numéro d'ordonnancier pour ce produit psychotrope / stupéfiant.")
+
             total_after_discount = max(0, total - int(discount))
-            paid_amt = total_after_discount if paid is None else int(paid)
-            if paid_amt < total_after_discount:
-                raise Conflict(f"Montant payé insuffisant ({paid_amt} < {total_after_discount})")
-            change = paid_amt - total_after_discount
+            ins_part = max(0, min(total_after_discount, int(insurer_part or 0)))
+            pat_part = total_after_discount - ins_part if patient_part is None else int(patient_part)
+
+            paid_amt = pat_part if paid is None else int(paid)
+            if paid_amt < pat_part:
+                raise Conflict(f"Montant payé insuffisant ({paid_amt} < {pat_part})")
+            change = paid_amt - pat_part
 
             if not payment_status:
                 if is_offline and method in ("om", "mtn_momo", "orange_money"):
@@ -289,16 +378,23 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
             rcpt_no = f"{prefix}{dt.datetime.now(TZ).strftime('%Y%m%d')}-{seq:04d}"
 
             sid = c.execute("""
-                INSERT INTO sales(pharmacy_id, branch_id, user_id, customer_id, idem, receipt_no, total, total_cost, discount, method, paid, change, payment_status, is_offline, ts)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """, (ph, bid, u["id"], customer_id, idem, rcpt_no, total_after_discount, total_cost, int(discount), method, paid_amt, change, payment_status, is_offline, now())).lastrowid
+                INSERT INTO sales(pharmacy_id, branch_id, user_id, customer_id, idem, receipt_no, total, total_cost, discount, method, paid, change, payment_status, is_offline, insurer_id, insurer_part, patient_part, momo_operator, payment_ref, vat_amount, ts)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (ph, bid, u["id"], customer_id, idem, rcpt_no, total_after_discount, total_cost, int(discount), method, paid_amt, change, payment_status, is_offline, insurer_id, ins_part, pat_part, momo_operator, payment_ref, vat_total, now())).lastrowid
 
-            for did, lid, q, pr, uc, lbl in lines:
-                c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, label) VALUES(?,?,?,?,?,?,?,?)",
-                          (sid, ph, did, lid, q, pr, uc, lbl))
+            for did, lid, q, pr, uc, vreg, lbl in lines:
+                c.execute("INSERT INTO sale_lines(sale_id, pharmacy_id, drug_id, lot_id, qty, price, unit_cost, vat_regime, label) VALUES(?,?,?,?,?,?,?,?,?)",
+                          (sid, ph, did, lid, q, pr, uc, vreg, lbl))
                 c.execute("UPDATE lots SET qty=qty-? WHERE id=? AND pharmacy_id=?", (q, lid, ph))
                 c.execute("INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts) VALUES(?,?,?,?,?,?,?,?)",
                           (ph, bid, lid, "out", q, f"Vente #{rcpt_no}", u["id"], now()))
+
+            for did, lid, q in psychotropic_lines:
+                c.execute("""
+                    INSERT INTO psychotropic_register(pharmacy_id, branch_id, sale_id, drug_id, lot_id, qty, patient_name, doctor_name, prescription_date, register_no, user_id, ts)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """, (ph, bid, sid, did, lid, q, pinfo.get("patient_name", ""), pinfo.get("doctor_name", ""),
+                      pinfo.get("prescription_date", ""), pinfo.get("register_no", ""), u["id"], now()))
 
             if prescription_id:
                 presc = c.execute("SELECT refills_left FROM prescriptions WHERE id=? AND pharmacy_id=?", (prescription_id, ph)).fetchone()
@@ -312,7 +408,11 @@ def sell(c, u, idem, items, method, paid=None, customer_id=None, prescription_id
             c.execute("ROLLBACK")
             raise
 
-    audit_pharmacy(c, u, "sale", {"sale_id": sid, "receipt_no": rcpt_no, "total": total_after_discount, "method": method, "is_offline": is_offline})
+    audit_pharmacy(c, u, "sale", {
+        "sale_id": sid, "receipt_no": rcpt_no, "total": total_after_discount,
+        "method": method, "momo_operator": momo_operator, "payment_ref": payment_ref,
+        "is_offline": is_offline, "prescription": needs_prescription, "psychotropic": needs_psychotropic
+    })
     return sid
 
 def receipt(c, u, sale_id, reprint=False):
@@ -417,14 +517,14 @@ def perform_cash_closing(c, u, initial_cash, counted_cash):
         "status": "balanced" if diff_cash == 0 else ("surplus" if diff_cash > 0 else "shortage")
     }
 
-def record_expense(c, u, amount, category, description):
+def record_expense(c, u, amount, category, description, frequency="ponctuelle"):
     need_pharmacy(c, u, "expenses")
     if amount <= 0:
         raise Conflict("Montant invalide")
     with DB_LOCK:
-        eid = c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, ts) VALUES(?,?,?,?,?,?,?)",
-                        (u["pharmacy_id"], u.get("branch_id"), u["id"], int(amount), category, description, now())).lastrowid
-    audit_pharmacy(c, u, "expense_create", {"amount": amount, "category": category, "desc": description})
+        eid = c.execute("INSERT INTO expenses(pharmacy_id, branch_id, user_id, amount, category, description, frequency, ts) VALUES(?,?,?,?,?,?,?,?)",
+                        (u["pharmacy_id"], u.get("branch_id"), u["id"], int(amount), category, description, frequency, now())).lastrowid
+    audit_pharmacy(c, u, "expense_create", {"amount": amount, "category": category, "desc": description, "frequency": frequency})
     return eid
 
 def list_expenses(c, u):
@@ -432,27 +532,88 @@ def list_expenses(c, u):
     with DB_LOCK:
         return [dict(r) for r in c.execute("SELECT * FROM expenses WHERE pharmacy_id=? ORDER BY id DESC LIMIT 100", (u["pharmacy_id"],)).fetchall()]
 
-def get_finance_pnl(c, u):
-    """Compte de résultat réel basé sur le coût d'achat des lots (COGS)."""
+def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
+    """Compte de résultat réel basé sur le coût d'achat des lots, avec période, charges et ventilation TVA."""
     need_pharmacy(c, u, "finance_view")
     ph = u["pharmacy_id"]
+    today = dt.datetime.now(TZ).date()
+
+    if period == "today":
+        s_date = e_date = today.isoformat()
+    elif period == "7d":
+        s_date = (today - dt.timedelta(days=6)).isoformat()
+        e_date = today.isoformat()
+    elif period == "month":
+        s_date = today.replace(day=1).isoformat()
+        e_date = today.isoformat()
+    elif period == "prev_month":
+        first_this = today.replace(day=1)
+        last_prev = first_this - dt.timedelta(days=1)
+        s_date = last_prev.replace(day=1).isoformat()
+        e_date = last_prev.isoformat()
+    elif period == "custom" and start_date and end_date:
+        s_date, e_date = start_date[:10], end_date[:10]
+    else:
+        s_date, e_date = "1970-01-01", "2999-12-31"
+
     with DB_LOCK:
-        sales = c.execute("SELECT COALESCE(SUM(total),0), COALESCE(SUM(total_cost),0) FROM sales WHERE pharmacy_id=?", (ph,)).fetchone()
-        revenue, cogs = sales[0], sales[1]
-        missing_cost_cnt = c.execute("SELECT COUNT(*) FROM sale_lines WHERE pharmacy_id=? AND (unit_cost IS NULL OR unit_cost<=0)", (ph,)).fetchone()[0]
+        sales_rows = c.execute("""
+            SELECT id, total, total_cost, vat_amount
+            FROM sales
+            WHERE pharmacy_id=? AND substr(ts,1,10)>=? AND substr(ts,1,10)<=?
+        """, (ph, s_date, e_date)).fetchall()
+
+        revenue = sum(r["total"] for r in sales_rows)
+        cogs = sum(r["total_cost"] for r in sales_rows)
+        vat_collected = sum(r["vat_amount"] or 0 for r in sales_rows)
+
+        sale_ids = [r["id"] for r in sales_rows]
+        exempt_rev, taxable_rev, missing_cost_cnt = 0, 0, 0
+        if sale_ids:
+            placeholders = ",".join("?" for _ in sale_ids)
+            lines = c.execute(f"SELECT qty, price, unit_cost, vat_regime FROM sale_lines WHERE pharmacy_id=? AND sale_id IN ({placeholders})", (ph, *sale_ids)).fetchall()
+            for ln in lines:
+                amt = ln["qty"] * ln["price"]
+                if (ln["vat_regime"] or "exempt") == "taxable":
+                    taxable_rev += amt
+                else:
+                    exempt_rev += amt
+                if ln["unit_cost"] is None or ln["unit_cost"] <= 0:
+                    missing_cost_cnt += 1
+
         gross_profit = revenue - cogs
         margin_pct = round((gross_profit / revenue) * 100, 1) if revenue > 0 else 0.0
-        expenses = c.execute("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE pharmacy_id=?", (ph,)).fetchone()[0]
+
+        exp_rows = c.execute("""
+            SELECT category, COALESCE(SUM(amount),0) as total_cat
+            FROM expenses
+            WHERE pharmacy_id=? AND substr(ts,1,10)>=? AND substr(ts,1,10)<=?
+            GROUP BY category
+        """, (ph, s_date, e_date)).fetchall()
+        expenses_by_cat = {r["category"]: r["total_cat"] for r in exp_rows}
+        expenses = sum(expenses_by_cat.values())
         net_profit = gross_profit - expenses
+
         inv_val = c.execute("SELECT COALESCE(SUM(qty * purchase_cost), 0) FROM lots WHERE pharmacy_id=? AND qty>0 AND status='ok'", (ph,)).fetchone()[0]
+        p_cfg = c.execute("SELECT vat_rate FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        vat_rate = float(p_cfg["vat_rate"]) if p_cfg and p_cfg["vat_rate"] is not None else 19.25
+
         return {
+            "period": period,
+            "start_date": s_date,
+            "end_date": e_date,
             "total_revenue": revenue,
+            "exempt_revenue": exempt_rev,
+            "taxable_revenue": taxable_rev,
+            "vat_rate": vat_rate,
+            "vat_collected": vat_collected,
             "cogs": cogs,
             "gross_profit": gross_profit,
             "gross_margin_pct": margin_pct,
             "incomplete_cost_data": missing_cost_cnt > 0,
             "missing_cost_lines_count": missing_cost_cnt,
             "operating_expenses": expenses,
+            "expenses_by_category": expenses_by_cat,
             "net_profit": net_profit,
             "inventory_valuation": inv_val
         }
@@ -505,13 +666,9 @@ def owner_dashboard_stats(c, u):
             HAVING current_stock <= d.min_stock
         """, (ph, today_date, ph)).fetchall()
 
-        three_months_date = (today + dt.timedelta(days=90)).isoformat()
-        expiring = c.execute("""
-            SELECT l.*, d.name as drug_name, d.pack as drug_pack
-            FROM lots l JOIN drugs d ON d.id=l.drug_id
-            WHERE l.pharmacy_id=? AND l.qty>0 AND l.status='ok' AND l.expiry_date<=?
-            ORDER BY l.expiry_date ASC
-        """, (ph, three_months_date)).fetchall()
+        p_info = c.execute("SELECT * FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        warn_d = str(p_info["expiry_warn_days"] if p_info and p_info["expiry_warn_days"] else 90)
+        expiring_list = list_expiring_lots(c, u, days_filter=warn_d)
 
         recent_sales = []
         for s in sales_today[:15]:
@@ -521,7 +678,6 @@ def owner_dashboard_stats(c, u):
                 "total": s["total"], "method": s["method"], "time": t_str, "date": d_str, "full_time": f_str
             })
 
-        p_info = c.execute("SELECT * FROM pharmacies WHERE id=?", (ph,)).fetchone()
         return {
             "today_date": today.strftime("%d/%m/%Y"),
             "total_revenue_today": total_revenue_today,
@@ -535,8 +691,8 @@ def owner_dashboard_stats(c, u):
             "active_employees_ratio": f"{active_users_today} / {len(users)}",
             "cash_discrepancy": cash_discrepancy,
             "low_stock_count": len(low_stock_drugs),
-            "expiring_count": len(expiring),
-            "expiring_lots": [dict(r) for r in expiring],
+            "expiring_count": len(expiring_list),
+            "expiring_lots": expiring_list,
             "recent_sales": recent_sales,
             "pharmacy": dict(p_info) if p_info else {}
         }
@@ -615,22 +771,108 @@ def send_automated_reminders(c, u):
 
 # --- AUDIT INTERNE & DÉTECTION D'ANOMALIES ANTIFRAUDE ---
 
-def get_audit_logs_and_anomalies(c, u):
+AUDIT_ACTION_LABELS = {
+    "sale": "Vente",
+    "goods_receipt": "Réception fournisseur",
+    "receipt_reprint": "Réimpression de ticket",
+    "prescription_access": "Consultation des ordonnances",
+    "prescription_intake": "Saisie d'ordonnance",
+    "prescription_validate": "Validation d'ordonnance",
+    "customer_create": "Création client",
+    "customer_update": "Modification client",
+    "patient_list_access": "Consultation répertoire clients",
+    "settings_update": "Modification paramètres",
+    "cash_closing": "Clôture de caisse",
+    "cash_register_open": "Ouverture de caisse",
+    "cash_register_close": "Fermeture de caisse",
+    "user_create": "Création employé",
+    "user_toggle_active": "Activation / Désactivation employé",
+    "inventory_count": "Comptage inventaire",
+    "approval_review": "Décision d'approbation",
+    "expense_create": "Saisie de charge",
+    "lot_status_change": "Changement statut de lot",
+    "subscription_renew": "Renouvellement abonnement",
+    "drug_upsert": "Création / Modification médicament"
+}
+
+def _format_audit_sentence(action, data_str):
+    try:
+        d = json.loads(data_str or "{}")
+    except Exception:
+        return str(data_str or "")
+    if action == "sale":
+        m_map = {"cash": "Espèces", "orange_money": "Orange Money", "mtn_momo": "MTN MoMo", "om": "Mobile Money", "card": "Carte bancaire", "tiers_payant": "Tiers payant"}
+        m_lbl = m_map.get(d.get("method", ""), d.get("method", ""))
+        tot = f"{int(d.get('total', 0)):,}".replace(",", " ")
+        extra = " (Ordonnance)" if d.get("prescription") else ""
+        return f"Vente {d.get('receipt_no', '')} — {tot} FCFA — {m_lbl}{extra}"
+    if action == "goods_receipt":
+        return f"Réception {d.get('bl', '')} — {d.get('items_count', 0)} ligne(s) — {d.get('status', 'validée')}"
+    if action == "receipt_reprint":
+        return f"Réimpression du ticket {d.get('receipt_no', '')}"
+    if action == "cash_register_close" or action == "cash_closing":
+        return f"Clôture caisse — Écart : {d.get('diff_cash', 0)} FCFA"
+    if action == "inventory_count":
+        return f"Comptage lot #{d.get('lot_id', '')} — Écart : {d.get('discrepancy', 0)}"
+    if action == "approval_review":
+        return f"Demande #{d.get('request_id', '')} — Décision : {d.get('decision', '')}"
+    if action == "expense_create":
+        return f"Charge ({d.get('category', '')}) — {d.get('amount', 0)} FCFA"
+    if action == "settings_update":
+        return "Mise à jour des paramètres de l'officine"
+    if action == "user_create":
+        return f"Nouvel employé : {d.get('username', '')} ({d.get('role', '')})"
+    if action == "prescription_access":
+        return f"Consultation de {d.get('count', 0)} ordonnance(s)"
+    if action == "customer_create":
+        return f"Création du dossier client #{d.get('customer_id', '')}"
+    if action == "customer_update":
+        return f"Mise à jour du dossier client #{d.get('customer_id', '')}"
+    return ", ".join(f"{k}: {v}" for k, v in d.items()) if isinstance(d, dict) else str(d)
+
+def get_audit_logs_and_anomalies(c, u, date_filter="", user_filter="", action_filter=""):
     need_pharmacy(c, u, "audit_view")
     ph = u["pharmacy_id"]
     with DB_LOCK:
-        logs = [dict(r) for r in c.execute("""
+        sql = """
             SELECT a.*, u.username
             FROM audit a LEFT JOIN users u ON u.id=a.user_id
-            WHERE a.pharmacy_id=? ORDER BY a.id DESC LIMIT 100
-        """, (ph,)).fetchall()]
+            WHERE a.pharmacy_id=?
+        """
+        params = [ph]
+        if date_filter:
+            sql += " AND substr(a.ts,1,10)=?"
+            params.append(date_filter[:10])
+        if user_filter:
+            sql += " AND u.username=?"
+            params.append(user_filter)
+        if action_filter:
+            sql += " AND a.action=?"
+            params.append(action_filter)
+        sql += " ORDER BY a.id DESC LIMIT 150"
+        raw_logs = c.execute(sql, tuple(params)).fetchall()
+
+        logs = []
+        for r in raw_logs:
+            item = dict(r)
+            _, _, item["ts_fr"] = format_ts_details(r["ts"])
+            item["action_label"] = AUDIT_ACTION_LABELS.get(r["action"], r["action"])
+            item["detail_text"] = _format_audit_sentence(r["action"], r["data"])
+            logs.append(item)
+
         anomalies = []
         reprints = c.execute("SELECT COUNT(*) FROM audit WHERE pharmacy_id=? AND action='receipt_reprint'", (ph,)).fetchone()[0]
-        if reprints >= 5:
-            anomalies.append({"type": "Reprints fréquents", "severity": "medium", "detail": f"{reprints} réimpressions de tickets détectées."})
+        if reprints >= 3:
+            anomalies.append({"type": "Réimpressions fréquentes", "severity": "medium", "detail": f"{reprints} réimpression(s) de tickets détectée(s)."})
         discrepancies = c.execute("SELECT COUNT(*) FROM cash_closings WHERE pharmacy_id=? AND diff_cash != 0", (ph,)).fetchone()[0]
         if discrepancies > 0:
             anomalies.append({"type": "Écarts de caisse", "severity": "high", "detail": f"{discrepancies} clôture(s) avec écart de caisse."})
+        psycho_cnt = c.execute("SELECT COUNT(*) FROM psychotropic_register WHERE pharmacy_id=?", (ph,)).fetchone()[0]
+        if psycho_cnt > 0:
+            anomalies.append({"type": "Ventes de psychotropes", "severity": "info", "detail": f"{psycho_cnt} délivrance(s) inscrite(s) à l'ordonnancier."})
+        adj_cnt = c.execute("SELECT COUNT(*) FROM approval_requests WHERE pharmacy_id=? AND request_type='inventory_adjustment'", (ph,)).fetchone()[0]
+        if adj_cnt > 0:
+            anomalies.append({"type": "Ajustements de stock", "severity": "medium", "detail": f"{adj_cnt} demande(s) d'ajustement d'inventaire."})
         return {"logs": logs, "anomalies": anomalies}
 
 def list_employee_logins(c, u):
@@ -663,16 +905,26 @@ def update_pharmacy_settings(c, u, data):
     need_pharmacy(c, u, "pharmacy_all")
     ph = u["pharmacy_id"]
     with DB_LOCK:
-        fields = ["name", "address", "tax_id", "footer", "phone", "email", "city", "rccm", "currency", "receipt_format", "saspay_client_id", "saspay_secret", "saspay_mode"]
+        fields = [
+            "name", "address", "tax_id", "footer", "phone", "email", "city", "rccm",
+            "currency", "receipt_format", "saspay_client_id", "saspay_secret", "saspay_mode",
+            "allow_cashier_receive", "branches_enabled", "vat_rate", "expiry_crit_days",
+            "expiry_warn_days", "owner_name", "ordre_no", "opening_auth", "whatsapp", "opening_hours"
+        ]
         updates, vals = [], []
         for f in fields:
             if f in data:
                 updates.append(f"{f}=?")
-                vals.append(str(data[f]))
+                if f in ("allow_cashier_receive", "branches_enabled", "expiry_crit_days", "expiry_warn_days"):
+                    vals.append(int(data[f]))
+                elif f == "vat_rate":
+                    vals.append(float(data[f]))
+                else:
+                    vals.append(str(data[f]))
         if updates:
             vals.append(ph)
             c.execute(f"UPDATE pharmacies SET {', '.join(updates)} WHERE id=?", tuple(vals))
-    audit_pharmacy(c, u, "settings_update", {"fields": list(data.keys())})
+    audit_pharmacy(c, u, "settings_update", {"fields": list(data.keys()), "allow_cashier_receive": data.get("allow_cashier_receive")})
     return get_pharmacy_settings(c, u)
 
 def pay_subscription_saspay(c, u, months, method, phone="", payment_ref=None):
@@ -852,10 +1104,9 @@ def employee_workspace_summary(c, u):
             ORDER BY id DESC LIMIT 1
         """, (ph, u["id"])).fetchone()
 
-        expiring_count = c.execute("""
-            SELECT COUNT(*) FROM lots
-            WHERE pharmacy_id=? AND qty>0 AND status='ok' AND expiry_date<=?
-        """, (ph, in_90_days)).fetchone()[0]
+        p = c.execute("SELECT name, city, expiry_warn_days FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        warn_d = str(p["expiry_warn_days"] if p and p["expiry_warn_days"] else 90)
+        expiring_count = len(list_expiring_lots(c, u, days_filter=warn_d))
 
         low_stock_count = c.execute("""
             SELECT COUNT(*) FROM (
@@ -966,13 +1217,16 @@ def close_cash_register(c, u, counted_cash, comments=""):
     return {"status": "closed", "expected_cash": expected_cash, "counted_cash": int(counted_cash), "diff_cash": diff_cash}
 
 def list_expiring_lots(c, u, days_filter="90"):
-    """Module dédié aux péremptions. Masque les coûts financiers aux employés non autorisés."""
+    """Module dédié aux péremptions (source unique). Masque les coûts financiers aux employés non autorisés."""
     need_pharmacy(c, u, "stock_view")
     ph = u["pharmacy_id"]
-    today = dt.datetime.now(TZ).date()
     show_costs = u.get("role") in ("owner", "accountant", "auditor")
 
     with DB_LOCK:
+        p_cfg = c.execute("SELECT expiry_crit_days, expiry_warn_days FROM pharmacies WHERE id=?", (ph,)).fetchone()
+        crit_d = (p_cfg["expiry_crit_days"] if p_cfg and p_cfg["expiry_crit_days"] else 30)
+        warn_d = (p_cfg["expiry_warn_days"] if p_cfg and p_cfg["expiry_warn_days"] else 90)
+
         rows = c.execute("""
             SELECT l.*, d.name as drug_name, d.dosage, d.form, d.pack
             FROM lots l
@@ -983,11 +1237,8 @@ def list_expiring_lots(c, u, days_filter="90"):
 
         results = []
         for r in rows:
-            try:
-                exp_d = dt.date.fromisoformat(r["expiry_date"][:10])
-                days_left = (exp_d - today).days
-            except Exception:
-                days_left = 999
+            info = compute_expiry_info(r["expiry"], r["expiry_date"], crit_days=crit_d, warn_days=warn_d)
+            days_left = info["days_left"]
 
             include = False
             if days_filter == "expired":
@@ -1000,9 +1251,11 @@ def list_expiring_lots(c, u, days_filter="90"):
                 item = {
                     "id": r["id"], "drug_id": r["drug_id"], "drug_name": r["drug_name"],
                     "dosage": r["dosage"] or "", "form": r["form"] or "", "pack": r["pack"] or "",
-                    "lot_no": r["lot_no"], "expiry": r["expiry"], "expiry_date": r["expiry_date"],
-                    "qty": r["qty"], "storage_location": r["storage_location"] or "Rayon Principal",
-                    "days_left": days_left, "status": r["status"]
+                    "lot_no": r["lot_no"], "expiry": r["expiry"], "expiry_date": info["expiry_date"],
+                    "expiry_fr": info["expiry_fr"], "qty": r["qty"],
+                    "storage_location": r["storage_location"] or "Rayon Principal",
+                    "days_left": days_left, "status": r["status"],
+                    "expiry_status_code": info["status_code"], "expiry_status_label": info["status_label"]
                 }
                 if show_costs:
                     item["purchase_cost"] = r["purchase_cost"]
@@ -1017,6 +1270,7 @@ def receive_supplier_delivery(c, u, data):
     bid = u.get("branch_id")
     supplier_name = data.get("supplier_name", "Fournisseur Standard")
     bl_number = data.get("bl_number", "")
+    invoice_number = data.get("invoice_number", "")
     items = data.get("items", [])
     notes = data.get("notes", "")
     req_status = data.get("status", "accepted")
@@ -1026,6 +1280,8 @@ def receive_supplier_delivery(c, u, data):
         raise Conflict("Aucun article dans le bon de livraison.")
 
     can_set_cost = u.get("role") in ("owner", "stock", "accountant", "branch_manager")
+    today_iso = dt.datetime.now(TZ).date().isoformat()
+    total_amount = 0
 
     with DB_LOCK:
         c.execute("BEGIN IMMEDIATE")
@@ -1043,13 +1299,17 @@ def receive_supplier_delivery(c, u, data):
                     if not c.execute("SELECT 1 FROM drugs WHERE id=? AND pharmacy_id=?", (did, ph)).fetchone():
                         raise Denied("Médicament introuvable dans votre organisation.")
 
-                    cost = int(it.get("purchase_cost", 0)) if can_set_cost else 0
                     ed = parse_expiry(expiry).isoformat()
+                    if ed < today_iso:
+                        raise Conflict(f"Date de péremption déjà dépassée ({expiry}) pour le lot {lot_no} — réception refusée.")
+
+                    cost = int(it.get("purchase_cost", 0)) if can_set_cost else 0
+                    total_amount += cost * qty
                     status = "ok" if cond == "ok" else "damaged"
 
                     existing = c.execute("SELECT * FROM lots WHERE pharmacy_id=? AND drug_id=? AND lot_no=?", (ph, did, lot_no)).fetchone()
                     if existing:
-                        c.execute("UPDATE lots SET qty=qty+?, storage_location=? WHERE id=?", (qty, loc, existing["id"]))
+                        c.execute("UPDATE lots SET qty=qty+?, storage_location=?, purchase_cost=CASE WHEN ?>0 THEN ? ELSE purchase_cost END WHERE id=?", (qty, loc, cost, cost, existing["id"]))
                         lid = existing["id"]
                     else:
                         lid = c.execute("""
@@ -1057,13 +1317,16 @@ def receive_supplier_delivery(c, u, data):
                             VALUES(?,?,?,?,?,?,?,?,?,?)
                         """, (ph, bid, did, lot_no, expiry, ed, qty, cost, loc, status)).lastrowid
 
+                    if cost > 0 and can_set_cost:
+                        c.execute("UPDATE drugs SET purchase_price=? WHERE id=? AND pharmacy_id=?", (cost, did, ph))
+
                     c.execute("INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts) VALUES(?,?,?,?,?,?,?,?)",
                               (ph, bid, lid, "in", qty, f"BL:{bl_number} ({supplier_name}) [{status}]", u["id"], now()))
 
             gr_id = c.execute("""
-                INSERT INTO goods_receipts(pharmacy_id, branch_id, user_id, supplier_name, bl_number, items_json, notes, status, created_at)
-                VALUES(?,?,?,?,?,?,?,?,?)
-            """, (ph, bid, u["id"], supplier_name, bl_number, json.dumps(items), notes, req_status, now())).lastrowid
+                INSERT INTO goods_receipts(pharmacy_id, branch_id, user_id, supplier_name, bl_number, invoice_number, total_amount, items_json, notes, status, created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """, (ph, bid, u["id"], supplier_name, bl_number, invoice_number, total_amount, json.dumps(items), notes, req_status, now())).lastrowid
 
             if req_status != "draft":
                 _notify_pharmacy(c, ph, "owner", "Réception fournisseur enregistrée",
@@ -1078,11 +1341,17 @@ def receive_supplier_delivery(c, u, data):
 def list_goods_receipts(c, u):
     need_pharmacy(c, u, "receive")
     with DB_LOCK:
-        return [dict(r) for r in c.execute("""
+        rows = c.execute("""
             SELECT gr.*, u.username as receiver_name
             FROM goods_receipts gr JOIN users u ON u.id=gr.user_id
             WHERE gr.pharmacy_id=? ORDER BY gr.id DESC LIMIT 50
-        """, (u["pharmacy_id"],)).fetchall()]
+        """, (u["pharmacy_id"],)).fetchall()
+        results = []
+        for r in rows:
+            item = dict(r)
+            _, _, item["ts_fr"] = format_ts_details(r["created_at"])
+            results.append(item)
+        return results
 
 def submit_inventory_count(c, u, lot_id, counted_qty, note=""):
     """L'employé saisit le comptage physique. Tout écart génère une demande d'approbation au titulaire."""
@@ -1322,4 +1591,156 @@ def create_custom_role(c, u, name, permissions_list):
             raise Conflict("Un rôle personnalisé porte déjà ce nom.")
     audit_pharmacy(c, u, "custom_role_create", {"role_id": rid, "name": name})
     return rid
+
+def list_psychotropic_register(c, u):
+    """Ordonnancier des psychotropes / stupéfiants pour inspections."""
+    need_pharmacy(c, u, "prescriptions")
+    with DB_LOCK:
+        rows = c.execute("""
+            SELECT pr.*, d.name as drug_name, l.lot_no, s.receipt_no, u.username as dispenser
+            FROM psychotropic_register pr
+            JOIN drugs d ON d.id=pr.drug_id AND d.pharmacy_id=pr.pharmacy_id
+            JOIN lots l ON l.id=pr.lot_id AND l.pharmacy_id=pr.pharmacy_id
+            JOIN sales s ON s.id=pr.sale_id AND s.pharmacy_id=pr.pharmacy_id
+            JOIN users u ON u.id=pr.user_id
+            WHERE pr.pharmacy_id=?
+            ORDER BY pr.id DESC LIMIT 200
+        """, (u["pharmacy_id"],)).fetchall()
+        results = []
+        for r in rows:
+            item = dict(r)
+            _, _, item["ts_fr"] = format_ts_details(r["ts"])
+            results.append(item)
+        return results
+
+def export_psychotropic_csv(c, u):
+    need_pharmacy(c, u, "prescriptions")
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Date_Delivrance", "N_Ordonnancier", "Patient", "Medecin", "Date_Ordonnance", "Medicament", "Lot", "Quantite", "Ticket", "Dispensateur"])
+    for r in list_psychotropic_register(c, u):
+        w.writerow([r["ts_fr"], r["register_no"], r["patient_name"], r["doctor_name"], r["prescription_date"], r["drug_name"], r["lot_no"], r["qty"], r["receipt_no"], r["dispenser"]])
+    return out.getvalue()
+
+# ============================================================================
+# PHASE P2 : CATALOGUE CRUD, ASSURANCES / TIERS PAYANT, PERSONNEL & EXPORT STOCK
+# ============================================================================
+
+def upsert_drug(c, u, data):
+    need_pharmacy(c, u, "receive")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        if data.get("id"):
+            did = int(data["id"])
+            if not c.execute("SELECT 1 FROM drugs WHERE id=? AND pharmacy_id=?", (did, ph)).fetchone():
+                raise Denied("Médicament introuvable.")
+            c.execute("""
+                UPDATE drugs SET name=?, generic_name=?, dosage=?, form=?, pack=?, price=?, ref=?, barcode=?,
+                    category=?, min_stock=?, reorder_threshold=?, prescription_regime=?, vat_regime=?,
+                    purchase_price=?, approved_price=?, cold_chain=?, main_supplier=?, active=?
+                WHERE id=? AND pharmacy_id=?
+            """, (data["name"], data.get("generic_name", ""), data.get("dosage", ""), data.get("form", ""),
+                  data.get("pack", ""), int(data["price"]), data.get("ref", ""), data.get("barcode", ""),
+                  data.get("category", "Général"), int(data.get("min_stock", 10)), int(data.get("reorder_threshold", 15)),
+                  data.get("prescription_regime", "free"), data.get("vat_regime", "exempt"),
+                  int(data.get("purchase_price", 0)), int(data.get("approved_price", 0)),
+                  int(data.get("cold_chain", 0)), data.get("main_supplier", ""), int(data.get("active", 1)),
+                  did, ph))
+        else:
+            did = c.execute("""
+                INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode,
+                                  category, min_stock, reorder_threshold, prescription_regime, vat_regime,
+                                  purchase_price, approved_price, cold_chain, main_supplier, active)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+            """, (ph, data["name"], data.get("generic_name", ""), data.get("dosage", ""), data.get("form", ""),
+                  data.get("pack", ""), int(data["price"]), data.get("ref", ""), data.get("barcode", ""),
+                  data.get("category", "Général"), int(data.get("min_stock", 10)), int(data.get("reorder_threshold", 15)),
+                  data.get("prescription_regime", "free"), data.get("vat_regime", "exempt"),
+                  int(data.get("purchase_price", 0)), int(data.get("approved_price", 0)),
+                  int(data.get("cold_chain", 0)), data.get("main_supplier", ""))).lastrowid
+    audit_pharmacy(c, u, "drug_upsert", {"drug_id": did, "name": data["name"]})
+    return did
+
+def export_stock_valuation_csv(c, u):
+    need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Medicament", "Lot", "Expiration", "Quantite", "Cout_Achat_Unitaire_FCFA", "Valeur_Stock_FCFA", "Statut"])
+    with DB_LOCK:
+        rows = c.execute("""
+            SELECT l.*, d.name as drug_name
+            FROM lots l JOIN drugs d ON d.id=l.drug_id AND d.pharmacy_id=l.pharmacy_id
+            WHERE l.pharmacy_id=? AND l.qty>0 ORDER BY d.name, l.expiry_date
+        """, (ph,)).fetchall()
+        for r in rows:
+            val = r["qty"] * (r["purchase_cost"] or 0)
+            w.writerow([r["drug_name"], r["lot_no"], r["expiry"], r["qty"], r["purchase_cost"] or 0, val, r["status"]])
+    return out.getvalue()
+
+def list_insurers(c, u):
+    need_pharmacy(c, u, "stock_view")
+    with DB_LOCK:
+        return [dict(r) for r in c.execute("SELECT * FROM insurers WHERE pharmacy_id=? AND active=1 ORDER BY name", (u["pharmacy_id"],)).fetchall()]
+
+def create_insurer(c, u, name, default_coverage_pct=80, phone="", email=""):
+    need_pharmacy(c, u, "pharmacy_all")
+    with DB_LOCK:
+        iid = c.execute("INSERT INTO insurers(pharmacy_id, name, default_coverage_pct, phone, email) VALUES(?,?,?,?,?)",
+                        (u["pharmacy_id"], name, int(default_coverage_pct), phone, email)).lastrowid
+    audit_pharmacy(c, u, "insurer_create", {"insurer_id": iid, "name": name})
+    return iid
+
+def list_insurance_receivables(c, u):
+    need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    today = dt.datetime.now(TZ).date()
+    with DB_LOCK:
+        rows = c.execute("""
+            SELECT s.id, s.receipt_no, s.insurer_id, s.insurer_part, s.insurer_paid, s.ts, i.name as insurer_name
+            FROM sales s JOIN insurers i ON i.id=s.insurer_id AND i.pharmacy_id=s.pharmacy_id
+            WHERE s.pharmacy_id=? AND s.insurer_part > 0
+            ORDER BY s.id DESC
+        """, (ph,)).fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            try:
+                age_days = (today - dt.date.fromisoformat(r["ts"][:10])).days
+            except Exception:
+                age_days = 0
+            d["age_days"] = age_days
+            d["bucket"] = "0-30 j" if age_days <= 30 else ("31-60 j" if age_days <= 60 else ("61-90 j" if age_days <= 90 else "> 90 j"))
+            _, _, d["ts_fr"] = format_ts_details(r["ts"])
+            results.append(d)
+        return results
+
+def mark_insurance_paid(c, u, sale_id):
+    need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        c.execute("UPDATE sales SET insurer_paid=1 WHERE id=? AND pharmacy_id=?", (sale_id, ph))
+    audit_pharmacy(c, u, "insurance_paid", {"sale_id": sale_id})
+    return {"status": "ok"}
+
+def update_user_details(c, u, user_id, data):
+    need_pharmacy(c, u, "pharmacy_all")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        target = c.execute("SELECT * FROM users WHERE id=? AND pharmacy_id=?", (user_id, ph)).fetchone()
+        if not target:
+            raise Denied("Employé introuvable.")
+        if data.get("role") in ("superadmin", "sales_rep", "support"):
+            raise Denied("Rôle plateforme interdit.")
+        if "role" in data or "full_name" in data or "email" in data:
+            c.execute("UPDATE users SET role=?, full_name=?, email=? WHERE id=? AND pharmacy_id=?",
+                      (data.get("role", target["role"]), data.get("full_name", target["full_name"]),
+                       data.get("email", target["email"]), user_id, ph))
+        if data.get("new_password"):
+            validate_password_policy(data["new_password"])
+            salt = secrets.token_hex(8)
+            c.execute("UPDATE users SET salt=?, pw=?, fails=0 WHERE id=? AND pharmacy_id=?",
+                      (salt, hpw(data["new_password"], salt), user_id, ph))
+    audit_pharmacy(c, u, "user_update", {"target_user_id": user_id, "role": data.get("role")})
+    return {"status": "ok"}
 

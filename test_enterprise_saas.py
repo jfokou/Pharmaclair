@@ -4,6 +4,7 @@ Couvre les 38 exigences de sécurité avec 3 officines synthétiques isolées (A
 et 1 Super-Admin Plateforme.
 """
 import unittest
+import os
 import datetime as dt
 import schema
 import security
@@ -13,6 +14,7 @@ import seed_enterprise
 
 class TestEnterpriseSaaSIsolation(unittest.TestCase):
     def setUp(self):
+        os.environ["DEMO_MODE"] = "false"
         self.conn = schema.connect(":memory:")
         seed_enterprise.seed_enterprise_data(self.conn)
 

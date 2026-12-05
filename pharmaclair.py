@@ -17,8 +17,8 @@ import platform_saas
 import pharmacy_ops
 import seed_enterprise
 
-APP_VERSION = "3.2.0-Enterprise"
-DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
+APP_VERSION = "3.3.0-Officine"
+DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() in ("1", "true", "yes")
 
 def _get_git_commit():
     sha = os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")
@@ -195,7 +195,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="topbar-left">
       <svg class="brand-logo" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="#059669"/><rect x="216" y="116" width="80" height="280" rx="20" fill="#fff"/><rect x="116" y="216" width="280" height="80" rx="20" fill="#fff"/></svg>
       <div class="brand-title" id="brand-env-title">PharmaClair</div>
-      <div class="brand-sub" id="topbar-org-name">Enterprise SaaS</div>
+      <div class="brand-sub" id="topbar-org-name">Gestion d'Officine</div>
     </div>
     <div class="topbar-right">
       <div class="status-pill online" id="sync-pill"><div class="status-dot"></div><span id="sync-txt">En ligne</span></div>
@@ -213,7 +213,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </main>
   </div>
 
-  <!-- MOBILE OWNER APP -->
+  <!-- MOBILE OWNER APP (375px-ready) -->
   <div class="mobile-owner-app" id="mobile-owner-view">
     <div style="padding:1.25rem; display:flex; justify-content:space-between; align-items:center;">
       <div>
@@ -224,27 +224,33 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
     <div class="mobile-hero-card">
       <div style="font-size:0.88rem; opacity:0.9;">Ventes aujourd'hui</div>
-      <div style="font-size:2.1rem; font-weight:900; margin:0.4rem 0;" id="mob-sales">0 F</div>
-      <div style="font-size:0.85rem;" id="mob-trend">+0% par rapport à hier</div>
+      <div style="font-size:2.1rem; font-weight:900; margin:0.4rem 0;" id="mob-sales">0 FCFA</div>
+      <div style="font-size:0.85rem;" id="mob-trend">+0 % par rapport à hier</div>
     </div>
     <div class="mobile-metric-grid">
-      <div class="mobile-metric-card"><div class="kpi-label">Bénéfice brut</div><div style="font-size:1.3rem; font-weight:800; margin-top:0.3rem;" id="mob-profit">0 F</div></div>
-      <div class="mobile-metric-card"><div class="kpi-label">Transactions</div><div style="font-size:1.3rem; font-weight:800; margin-top:0.3rem;" id="mob-tx">0</div></div>
-      <div class="mobile-metric-card"><div class="kpi-label">Employés actifs</div><div style="font-size:1.3rem; font-weight:800; margin-top:0.3rem;" id="mob-emp">0 / 0</div></div>
-      <div class="mobile-metric-card"><div class="kpi-label">Écarts de caisse</div><div style="font-size:1.3rem; font-weight:800; margin-top:0.3rem;" id="mob-diff">0 F</div></div>
+      <div class="mobile-metric-card"><div class="kpi-label">Marge brute</div><div style="font-size:1.25rem; font-weight:800; margin-top:0.3rem;" id="mob-profit">0 FCFA</div></div>
+      <div class="mobile-metric-card"><div class="kpi-label">Transactions</div><div style="font-size:1.25rem; font-weight:800; margin-top:0.3rem;" id="mob-tx">0</div></div>
+      <div class="mobile-metric-card"><div class="kpi-label">Employés actifs</div><div style="font-size:1.25rem; font-weight:800; margin-top:0.3rem;" id="mob-emp">0 / 0</div></div>
+      <div class="mobile-metric-card"><div class="kpi-label">Écarts de caisse</div><div style="font-size:1.25rem; font-weight:800; margin-top:0.3rem;" id="mob-diff">0 FCFA</div></div>
     </div>
     <div style="margin:0 1.25rem;">
-      <div style="font-weight:700; margin-bottom:0.75rem;">Alertes en direct</div>
-      <div class="card" style="padding:1rem; margin-bottom:0.75rem;" id="mob-alert-low">⚠️ 0 produits en stock faible</div>
-      <div class="card" style="padding:1rem;" id="mob-alert-exp">⏳ 0 lots à péremption imminente</div>
+      <div style="font-weight:700; margin-bottom:0.65rem;">Alertes en direct (cliquer pour ouvrir)</div>
+      <div class="card" style="padding:1rem; margin-bottom:0.65rem; cursor:pointer;" id="mob-alert-low" onclick="toggleMobileOwner(); loadInventoryView();">⚠️ 0 produits en stock faible</div>
+      <div class="card" style="padding:1rem; margin-bottom:1rem; cursor:pointer;" id="mob-alert-exp" onclick="toggleMobileOwner(); loadExpiringModule('90');">⏳ 0 lots à péremption imminente</div>
+
+      <div style="font-weight:700; margin-bottom:0.65rem;">Approbations en attente</div>
+      <div id="mob-approvals-box" style="margin-bottom:1rem;"></div>
+
+      <div style="font-weight:700; margin-bottom:0.65rem;">Top 5 ventes du jour</div>
+      <div id="mob-top5-box" class="card" style="padding:1rem;"></div>
     </div>
   </div>
 
   <!-- LOGIN MODAL -->
   <div id="login-modal" class="modal-overlay" style="display:none;">
     <div class="login-container">
-      <h2 style="text-align:center; margin-bottom:0.5rem;">PharmaClair Enterprise</h2>
-      <p style="text-align:center; font-size:0.85rem; color:var(--text-muted); margin-bottom:1.5rem;">Plateforme SaaS Multi-Tenant & Officines</p>
+      <h2 style="text-align:center; margin-bottom:0.5rem;">PharmaClair</h2>
+      <p style="text-align:center; font-size:0.88rem; color:var(--text-muted); margin-bottom:1.5rem;">Moins de périmés. Une caisse sous contrôle. Votre officine dans votre poche.</p>
       <form onsubmit="handleLogin(event)">
         <div style="margin-bottom:1rem;"><label style="font-size:0.8rem; font-weight:600;">Identifiant</label><input type="text" id="l-user" required></div>
         <div style="margin-bottom:1.25rem;"><label style="font-size:0.8rem; font-weight:600;">Mot de passe</label><input type="password" id="l-pass" required></div>
@@ -358,15 +364,49 @@ HTML_PAGE = """<!DOCTYPE html>
     function logout() { localStorage.removeItem('token'); location.reload(); }
     function toggleLang() { LANG = LANG === 'fr' ? 'en' : 'fr'; initSession(); }
 
+    const TR_ROLE = {
+      owner: 'Titulaire', cashier: 'Caissier', stock: 'Magasinier', accountant: 'Comptable',
+      pharmacist: 'Pharmacien', branch_manager: 'Chef de succursale', auditor: 'Auditeur',
+      superadmin: 'Super Admin', sales_rep: 'Commercial', support: 'Support'
+    };
+    const TR_STATUS = {
+      accepted: 'Validée', partial: 'Partielle', draft: 'Brouillon', pending: 'À faire',
+      completed: 'Terminée', approved: 'Approuvée', rejected: 'Rejetée', returned: 'Renvoyée',
+      high: 'Haute', normal: 'Normale', low: 'Basse', active: 'Actif', overdue: 'En retard',
+      trial: 'Essai', ok: 'OK', blocked: 'Bloqué', damaged: 'Endommagé', expired: 'Périmé',
+      critical: 'Critique', warning: 'À surveiller', open: 'Ouverte', closed: 'Fermée'
+    };
+    function trRole(r) { return TR_ROLE[r] || r; }
+    function trStatus(s) { return TR_STATUS[s] || s; }
+    function fmtDateFR(iso) {
+      if (!iso) return '-';
+      const s = String(iso);
+      if (s.includes('T')) {
+        const d = s.slice(0, 10).split('-');
+        const t = s.slice(11, 16);
+        return d.length === 3 ? `${d[2]}/${d[1]}/${d[0]} à ${t}` : s;
+      }
+      const d = s.slice(0, 10).split('-');
+      return d.length === 3 ? `${d[2]}/${d[1]}/${d[0]}` : s;
+    }
+
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-btn');
+      if (btn && btn.parentElement && btn.parentElement.id === 'sidebar-nav') {
+        document.querySelectorAll('#sidebar-nav .nav-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+    });
+
     async function initSession() {
       if (!localStorage.getItem('token')) return showLogin();
       try {
         CURRENT_USER = await api('/me');
-        document.getElementById('topbar-user').innerText = `${CURRENT_USER.username} (${CURRENT_USER.role})`;
+        document.getElementById('topbar-user').innerText = `${CURRENT_USER.username} (${trRole(CURRENT_USER.role)})`;
         if (['superadmin', 'sales_rep', 'support'].includes(CURRENT_USER.role)) {
           setupPlatformAdminUI();
         } else {
-          setupPharmacyWorkspaceUI();
+          await setupPharmacyWorkspaceUI();
         }
       } catch (e) { showLogin(); }
     }
@@ -536,10 +576,15 @@ HTML_PAGE = """<!DOCTYPE html>
     // =========================================================================
     // B. ESPACE PRIVÉ DE L'OFFICINE (/workspace)
     // =========================================================================
-    function setupPharmacyWorkspaceUI() {
+    let PHARMACY_CFG = {};
+    async function setupPharmacyWorkspaceUI() {
       const r = CURRENT_USER.role;
       const isOwner = (r === 'owner');
       const isFin = ['owner', 'accountant', 'auditor'].includes(r);
+      try { PHARMACY_CFG = await api('/api/settings'); } catch (e) { PHARMACY_CFG = {}; }
+      const showBranches = (PHARMACY_CFG.branches_enabled === 1);
+      const canReceive = (r !== 'cashier') || (PHARMACY_CFG.allow_cashier_receive === 1);
+
       document.getElementById('brand-env-title').innerText = 'PharmaClair';
       document.getElementById('btn-mobile-switch').style.display = isOwner ? 'inline-flex' : 'none';
 
@@ -555,17 +600,19 @@ HTML_PAGE = """<!DOCTYPE html>
           <button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>
           <button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>
           <button class="nav-btn" onclick="loadPatientsView()">Ordonnances</button>
+          <button class="nav-btn" onclick="loadPsychotropicsView()">Ordonnancier psychotropes</button>
           <button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>
           <button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>
           <button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>
           <div class="nav-section">GESTION D'ENTREPRISE</div>
           <button class="nav-btn" onclick="loadFinanceView()">Finances & Compte de Résultat</button>
+          <button class="nav-btn" onclick="loadInsurancesView()">Créances assurances</button>
           <button class="nav-btn" onclick="loadAuditView()">Sécurité & Audit Antifraude</button>
           <div class="nav-section">ADMINISTRATION</div>
-          <button class="nav-btn" onclick="loadBranchesView()">Succursales</button>
+          ${showBranches ? `<button class="nav-btn" onclick="loadBranchesView()">Succursales</button>` : ''}
           <button class="nav-btn" onclick="loadUsersView()">Personnel & Rôles</button>
           <button class="nav-btn" onclick="loadSettingsView()">Paramètres officine</button>
-          <button class="nav-btn" onclick="loadSubscriptionView()">Mon Abonnement (SasPay)</button>
+          <button class="nav-btn" onclick="loadSubscriptionView()">Mon abonnement</button>
         `;
         loadOwnerDashboard();
       } else {
@@ -578,9 +625,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="nav-section">OPÉRATIONS PHARMACEUTIQUES</div>
           <button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>
           <button class="nav-btn" onclick="loadPatientsView()">Ordonnances</button>
-          <button class="nav-btn" onclick="loadInventoryView()">Stocks</button>
+          <button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>
           <button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>
-          <button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>
+          ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>` : ''}
           <button class="nav-btn" onclick="loadPhysicalCountModule()">Inventaire physique</button>
           <div class="nav-section">MON TRAVAIL</div>
           <button class="nav-btn" onclick="loadTasksModule()">Mes tâches</button>
@@ -745,13 +792,13 @@ HTML_PAGE = """<!DOCTYPE html>
             <thead><tr><th>Médicament</th><th>Lot</th><th>Emplacement</th><th>Expiration</th><th>Jours</th><th>Qté</th><th>Statut</th></tr></thead>
             <tbody>${lots.map(l => `
               <tr>
-                <td><b>${l.drug_name}</b></td>
+                <td><b>${l.drug_name}</b><br><small>${l.dosage||''} ${l.form||''}</small></td>
                 <td><code>${l.lot_no}</code></td>
                 <td>${l.storage_location}</td>
-                <td>${l.expiry}</td>
-                <td><span class="badge ${l.days_left<0?'badge-danger':(l.days_left<=30?'badge-warning':'badge-info')}">${l.days_left} j</span></td>
+                <td>${l.expiry_fr || l.expiry}</td>
+                <td><span class="badge ${l.days_left<0?'badge-danger':(l.days_left<=30?'badge-danger':'badge-warning')}">${l.days_left} j (${l.expiry_status_label || trStatus(l.status)})</span></td>
                 <td><b>${l.qty}</b></td>
-                <td>${l.status}</td>
+                <td><span class="badge badge-info">${trStatus(l.status)}</span></td>
               </tr>
             `).join('') || '<tr><td colspan="7" style="text-align:center;">Aucun lot dans cette plage.</td></tr>'}</tbody>
           </table>
@@ -764,7 +811,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const drugs = await api('/drugs');
       window.DRUGS_FOR_REC = drugs;
       if (RECEPTION_LINES.length === 0 && drugs.length > 0) {
-        RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 10, condition: 'ok' });
+        RECEPTION_LINES.push({ drug_id: drugs[0].id, lot_no: '', expiry: '2027-12', qty: 10, purchase_cost: drugs[0].purchase_price || 0, condition: 'ok' });
       }
       const hist = await api('/api/receive/history');
       document.getElementById('main-content').innerHTML = `
@@ -773,10 +820,20 @@ HTML_PAGE = """<!DOCTYPE html>
             <span>Réception Fournisseur Multi-Produits</span>
             <button class="btn btn-secondary btn-sm" onclick="addReceptionLine()">+ Ajouter une ligne</button>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:0.75rem; margin-bottom:1rem;">
-            <div><label style="font-size:0.8rem;font-weight:600;">Fournisseur</label><input id="del-sup" value="Laborex Cameroun" required></div>
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:0.75rem; margin-bottom:1rem;">
+            <div>
+              <label style="font-size:0.8rem;font-weight:600;">Fournisseur / Grossiste</label>
+              <select id="del-sup">
+                <option value="Laborex Cameroun">Laborex Cameroun</option>
+                <option value="UbiPharm Cameroun">UbiPharm Cameroun</option>
+                <option value="CENAME">CENAME</option>
+                <option value="Eurapharma">Eurapharma</option>
+                <option value="Autre fournisseur">Autre fournisseur</option>
+              </select>
+            </div>
             <div><label style="font-size:0.8rem;font-weight:600;">N° Bon de Livraison (BL)</label><input id="del-bl" placeholder="BL-2026-..." required></div>
-            <div><label style="font-size:0.8rem;font-weight:600;">Scan Code-Barres / Import CSV</label><input id="del-scan" placeholder="Scanner code-barres..." onchange="addByBarcode(this.value); this.value='';"></div>
+            <div><label style="font-size:0.8rem;font-weight:600;">N° Facture</label><input id="del-inv" placeholder="FAC-2026-..."></div>
+            <div><label style="font-size:0.8rem;font-weight:600;">Scan Code-Barres</label><input id="del-scan" placeholder="Scanner code-barres..." onchange="addByBarcode(this.value); this.value='';"></div>
           </div>
 
           <div style="margin-bottom:0.75rem;">
@@ -788,22 +845,24 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
 
           <table>
-            <thead><tr><th>Médicament</th><th>N° Lot</th><th>Expiration</th><th>Qté</th><th>État</th><th>Action</th></tr></thead>
+            <thead><tr><th>Médicament</th><th>N° Lot</th><th>Expiration</th><th>Qté</th><th>Prix Achat Unit.</th><th>Total Ligne</th><th>État</th><th>Action</th></tr></thead>
             <tbody id="rec-lines-body"></tbody>
           </table>
 
+          <div style="text-align:right; font-size:1.1rem; font-weight:800; margin-top:0.75rem;" id="rec-bl-total">Total BL : 0 FCFA</div>
+
           <div style="display:flex; gap:0.75rem; margin-top:1rem;">
             <button type="button" class="btn btn-secondary" onclick="submitDelivery('draft')">💾 Enregistrer Brouillon</button>
-            <button type="button" class="btn btn-primary" style="flex:1;" onclick="submitDelivery('accepted')">✅ Valider Toute la Livraison & Imprimer Bon</button>
+            <button type="button" class="btn btn-primary" style="flex:1;" onclick="submitDelivery('accepted')">✅ Valider Toute la Livraison</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-title">Historique des Bons de Réception</div>
-          <table><thead><tr><th>Date</th><th>BL</th><th>Fournisseur</th><th>Réceptionné par</th><th>Lignes</th><th>Statut</th></tr></thead>
+          <table><thead><tr><th>Date</th><th>BL</th><th>Fournisseur</th><th>Réceptionné par</th><th>Lignes</th><th>Total</th><th>Statut</th></tr></thead>
           <tbody>${hist.map(h=>{
             let cnt = 0; try { cnt = JSON.parse(h.items_json||'[]').length; } catch(e){}
-            return `<tr><td>${h.created_at}</td><td><b>${h.bl_number}</b></td><td>${h.supplier_name}</td><td>${h.receiver_name}</td><td>${cnt}</td><td><span class="badge ${h.status==='accepted'?'badge-success':'badge-warning'}">${h.status}</span></td></tr>`;
+            return `<tr><td>${h.ts_fr || fmtDateFR(h.created_at)}</td><td><b>${h.bl_number}</b></td><td>${h.supplier_name}</td><td>${h.receiver_name}</td><td>${cnt}</td><td>${fmtFCFA(h.total_amount||0)}</td><td><span class="badge ${h.status==='accepted'?'badge-success':'badge-warning'}">${trStatus(h.status)}</span></td></tr>`;
           }).join('')}</tbody></table>
         </div>
       `;
@@ -814,16 +873,31 @@ HTML_PAGE = """<!DOCTYPE html>
       const drugs = window.DRUGS_FOR_REC || [];
       const tb = document.getElementById('rec-lines-body');
       if (!tb) return;
-      tb.innerHTML = RECEPTION_LINES.map((ln, idx) => `
-        <tr>
-          <td><select onchange="RECEPTION_LINES[${idx}].drug_id=parseInt(this.value)">${drugs.map(d=>`<option value="${d.id}" ${d.id===ln.drug_id?'selected':''}>${d.name}</option>`).join('')}</select></td>
+      let blTotal = 0;
+      tb.innerHTML = RECEPTION_LINES.map((ln, idx) => {
+        const d = drugs.find(x => x.id === ln.drug_id) || {};
+        const cost = parseInt(ln.purchase_cost || 0);
+        const lineTot = cost * (parseInt(ln.qty) || 0);
+        blTotal += lineTot;
+        const refCost = d.purchase_price || 0;
+        const diff = (refCost > 0 && cost > 0 && cost !== refCost) ? (cost - refCost) : 0;
+        return `
+        <tr style="${diff !== 0 ? 'background:#fff7ed;' : ''}">
+          <td>
+            <select onchange="RECEPTION_LINES[${idx}].drug_id=parseInt(this.value); renderReceptionLines()">${drugs.map(x=>`<option value="${x.id}" ${x.id===ln.drug_id?'selected':''}>${x.name}</option>`).join('')}</select>
+            ${diff !== 0 ? `<small style="color:#c2410c; font-weight:700;">⚠️ Écart de prix : ${diff>0?'+':''}${fmtFCFA(diff)}</small>` : ''}
+          </td>
           <td><input value="${ln.lot_no}" onchange="RECEPTION_LINES[${idx}].lot_no=this.value" placeholder="LT-..."></td>
           <td><input value="${ln.expiry}" onchange="RECEPTION_LINES[${idx}].expiry=this.value" placeholder="2027-12"></td>
-          <td><input type="number" min="1" value="${ln.qty}" onchange="RECEPTION_LINES[${idx}].qty=parseInt(this.value)" style="width:80px;"></td>
+          <td><input type="number" min="1" value="${ln.qty}" onchange="RECEPTION_LINES[${idx}].qty=parseInt(this.value); renderReceptionLines()" style="width:75px;"></td>
+          <td><input type="number" min="0" value="${cost}" onchange="RECEPTION_LINES[${idx}].purchase_cost=parseInt(this.value); renderReceptionLines()" style="width:95px;"></td>
+          <td><b>${fmtFCFA(lineTot)}</b></td>
           <td><select onchange="RECEPTION_LINES[${idx}].condition=this.value"><option value="ok" ${ln.condition==='ok'?'selected':''}>Conforme</option><option value="damaged" ${ln.condition==='damaged'?'selected':''}>Endommagé</option></select></td>
           <td><button class="btn btn-danger btn-sm" onclick="RECEPTION_LINES.splice(${idx},1); renderReceptionLines()">✕</button></td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
+      const totEl = document.getElementById('rec-bl-total');
+      if (totEl) totEl.innerText = 'Total BL : ' + fmtFCFA(blTotal);
     }
     function addReceptionLine() {
       const drugs = window.DRUGS_FOR_REC || [];
@@ -859,10 +933,11 @@ HTML_PAGE = """<!DOCTYPE html>
     async function submitDelivery(status) {
       const bl = document.getElementById('del-bl').value.trim();
       const sup = document.getElementById('del-sup').value.trim();
+      const inv = (document.getElementById('del-inv')?.value || '').trim();
       if (!bl) return alert('Veuillez saisir le numéro de Bon de Livraison (BL).');
       const validLines = RECEPTION_LINES.filter(l => l.lot_no && l.qty > 0);
       if (!validLines.length) return alert('Veuillez renseigner au moins une ligne complète (N° Lot et Qté > 0).');
-      const res = await api('/api/receive/delivery', 'POST', { supplier_name: sup, bl_number: bl, status: status, items: validLines });
+      const res = await api('/api/receive/delivery', 'POST', { supplier_name: sup, bl_number: bl, invoice_number: inv, status: status, items: validLines });
       RECEPTION_LINES = [];
       alert(status === 'draft' ? `Brouillon #${res.receipt_id} enregistré.` : `Livraison BL ${bl} validée (${res.items_count} lignes) et mise en stock !`);
       loadSupplierReceptionModule();
@@ -994,7 +1069,7 @@ HTML_PAGE = """<!DOCTYPE html>
               <td><b>${r.request_type}</b></td>
               <td>${r.requester_name}</td>
               <td>${r.reason}</td>
-              <td><span class="badge ${r.status==='approved'?'badge-success':(r.status==='rejected'?'badge-danger':'badge-warning')}">${r.status}</span></td>
+              <td><span class="badge ${r.status==='approved'?'badge-success':(r.status==='rejected'?'badge-danger':'badge-warning')}">${trStatus(r.status)}</span></td>
               <td>${isApprover && r.status==='pending' ? `
                 <button class="btn btn-primary btn-sm" onclick="reviewReq(${r.id}, 'approved')">Approuver</button>
                 <button class="btn btn-danger btn-sm" onclick="reviewReq(${r.id}, 'rejected')">Rejeter</button>
@@ -1022,33 +1097,63 @@ HTML_PAGE = """<!DOCTYPE html>
         document.getElementById('topbar-org-name').innerText = s.pharmacy.name;
         document.getElementById('mob-ph-name').innerText = s.pharmacy.name;
       }
-      document.getElementById('mob-sales').innerText = s.total_revenue_today.toLocaleString() + ' F';
-      document.getElementById('mob-trend').innerText = (s.trend_pct >= 0 ? '+' : '') + s.trend_pct + '% par rapport à hier';
-      document.getElementById('mob-profit').innerText = s.estimated_profit.toLocaleString() + ' F';
+      document.getElementById('mob-sales').innerText = fmtFCFA(s.total_revenue_today);
+      document.getElementById('mob-trend').innerText = (s.trend_pct >= 0 ? '+' : '') + s.trend_pct + ' % par rapport à hier';
+      document.getElementById('mob-profit').innerText = fmtFCFA(s.estimated_profit);
       document.getElementById('mob-tx').innerText = s.count_sales_today;
       document.getElementById('mob-emp').innerText = s.active_employees_ratio;
-      document.getElementById('mob-diff').innerText = s.cash_discrepancy.toLocaleString() + ' F';
+      document.getElementById('mob-diff').innerText = fmtFCFA(s.cash_discrepancy);
       document.getElementById('mob-alert-low').innerText = `⚠️ ${s.low_stock_count} produit(s) en stock faible`;
       document.getElementById('mob-alert-exp').innerText = `⏳ ${s.expiring_count} lot(s) à péremption imminente`;
 
-      const cogsWarning = s.incomplete_cost_data ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem;">⚠️ <b>Données de coûts incomplètes</b> : ${s.missing_cost_lines_count} ligne(s) vendue(s) n'ont pas de coût d'achat renseigné. La marge brute affichée ne reflète pas les lots sans coût d'achat.</div>` : '';
+      // Approbations & Top 5 sur vue mobile
+      try {
+        const reqs = (await api('/api/approvals')).filter(r => r.status === 'pending');
+        const mobApp = document.getElementById('mob-approvals-box');
+        if (mobApp) {
+          mobApp.innerHTML = reqs.length ? reqs.map(r => `
+            <div class="card" style="padding:0.85rem; margin-bottom:0.5rem;">
+              <div style="font-weight:700; font-size:0.88rem;">${r.request_type} (${r.requester_name})</div>
+              <div style="font-size:0.8rem; color:var(--text-muted); margin:0.25rem 0 0.5rem;">${r.reason}</div>
+              <div style="display:flex; gap:0.5rem;">
+                <button class="btn btn-primary btn-sm" onclick="reviewReq(${r.id}, 'approved'); loadOwnerDashboard();">Approuver</button>
+                <button class="btn btn-danger btn-sm" onclick="reviewReq(${r.id}, 'rejected'); loadOwnerDashboard();">Rejeter</button>
+              </div>
+            </div>`).join('') : '<div style="font-size:0.84rem; color:var(--text-muted);">Aucune demande en attente.</div>';
+        }
+      } catch (e) {}
+
+      const mobTop5 = document.getElementById('mob-top5-box');
+      if (mobTop5) {
+        mobTop5.innerHTML = (s.recent_sales || []).slice(0, 5).map(r => `
+          <div style="display:flex; justify-content:space-between; padding:0.4rem 0; border-bottom:1px solid var(--border); font-size:0.85rem;">
+            <span><b>${r.receipt_no}</b> (${r.cashier})</span>
+            <b>${fmtFCFA(r.total)}</b>
+          </div>`).join('') || "<div style='font-size:0.84rem; color:var(--text-muted);'>Aucune vente aujourd'hui.</div>";
+      }
+
+      const cogsWarning = s.incomplete_cost_data ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem;">⚠️ <b>Données de coûts incomplètes</b> : ${s.missing_cost_lines_count} ligne(s) vendue(s) n'ont pas de coût d'achat renseigné.</div>` : '';
       document.getElementById('main-content').innerHTML = `
         <div class="card-title"><h2>Tableau de bord Direction (${s.today_date})</h2></div>
         ${cogsWarning}
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires jour</div><div class="kpi-val">${s.total_revenue_today.toLocaleString()} F</div><div class="kpi-sub">${s.trend_pct}% vs hier</div></div>
-          <div class="kpi-card sec"><div class="kpi-label">Marge Brute Réelle (COGS)</div><div class="kpi-val">${s.estimated_profit.toLocaleString()} F</div><div class="kpi-sub">${s.incomplete_cost_data ? 'Partielle (coûts manquants)' : 'Basé sur coût réel des lots'}</div></div>
-          <div class="kpi-card acc"><div class="kpi-label">Transactions</div><div class="kpi-val">${s.count_sales_today}</div><div class="kpi-sub">Panier moyen: ${s.avg_basket_today.toLocaleString()} F</div></div>
-          <div class="kpi-card dng"><div class="kpi-label">Lots à Risque (≤ 3 mois)</div><div class="kpi-val">${s.expiring_count}</div><div class="kpi-sub">Stock faible: ${s.low_stock_count}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires du jour</div><div class="kpi-val">${fmtFCFA(s.total_revenue_today)}</div><div class="kpi-sub">${s.trend_pct} % vs hier</div></div>
+          <div class="kpi-card sec"><div class="kpi-label">Marge brute réelle</div><div class="kpi-val">${fmtFCFA(s.estimated_profit)}</div><div class="kpi-sub">${s.incomplete_cost_data ? "Partielle (coûts manquants)" : "Basé sur coût d'achat des lots"}</div></div>
+          <div class="kpi-card acc"><div class="kpi-label">Transactions</div><div class="kpi-val">${s.count_sales_today}</div><div class="kpi-sub">Panier moyen : ${fmtFCFA(s.avg_basket_today)}</div></div>
+          <div class="kpi-card dng"><div class="kpi-label">Lots à risque (≤ 3 mois)</div><div class="kpi-val">${s.expiring_count}</div><div class="kpi-sub">Stock faible : ${s.low_stock_count}</div></div>
         </div>
         <div class="card">
-          <div class="card-title">Dernières Ventes de l'Officine</div>
+          <div class="card-title">Dernières Ventes de l'Officine (Aujourd'hui)</div>
           <table>
             <thead><tr><th>Ticket</th><th>Heure</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead>
-            <tbody>${s.recent_sales.map(r => `<tr><td><b>${r.receipt_no}</b></td><td>${r.time}</td><td>${r.cashier}</td><td>${r.method}</td><td><b>${r.total.toLocaleString()} F</b></td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Reçu</button></td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;">Aucune vente aujourd hui.</td></tr>'}</tbody>
+            <tbody>${s.recent_sales.map(r => `<tr><td><b>${r.receipt_no}</b></td><td>${r.time}</td><td>${r.cashier}</td><td>${r.method}</td><td><b>${fmtFCFA(r.total)}</b></td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Reçu</button></td></tr>`).join('') || "<tr><td colspan='6' style='text-align:center;'>Aucune vente aujourd'hui.</td></tr>"}</tbody>
           </table>
         </div>
       `;
+    }
+
+    function fmtFCFA(n) {
+      return Math.round(n || 0).toString().replace(/\\B(?=(\\d{3})+(?!\\d))/g, ' ') + ' FCFA';
     }
 
     async function loadPOS() {
@@ -1058,47 +1163,113 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="pos-grid">
           <div class="card">
             <div class="card-title">Catalogue Officinal (FEFO)</div>
-            <input type="text" id="pos-q" placeholder="Rechercher nom, DCI, code-barres..." oninput="renderPOSList()" style="margin-bottom:1rem;">
-            <table><thead><tr><th>Médicament</th><th>Prix</th><th>Stock</th><th>Lot FEFO</th><th>Action</th></tr></thead><tbody id="pos-list"></tbody></table>
+            <input type="text" id="pos-q" placeholder="Rechercher nom commercial, DCI ou code-barres..." oninput="renderPOSList()" style="margin-bottom:1rem;">
+            <table><thead><tr><th>Médicament & Régime</th><th>Prix</th><th>Stock</th><th>Lot FEFO</th><th>Action</th></tr></thead><tbody id="pos-list"></tbody></table>
           </div>
           <div class="card">
-            <div class="card-title">Panier & Encaissement</div>
-            <div id="pos-cart" style="min-height:150px; margin-bottom:1rem;"></div>
-            <div style="font-size:1.25rem; font-weight:800; margin-bottom:0.75rem;">Total : <span id="pos-tot">0 F</span></div>
-            <select id="pos-method" style="margin-bottom:0.75rem;">
-              <option value="cash">Espèces (Offline OK)</option>
-              <option value="om">Orange Money / MTN MoMo</option>
+            <div class="card-title">
+              <span>Panier & Encaissement</span>
+              <button class="btn btn-secondary btn-sm" onclick="clearCart()">🗑 Vider</button>
+            </div>
+            <div id="pos-cart" style="min-height:140px; margin-bottom:1rem;"></div>
+            <div id="pos-expiry-warn" style="display:none; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.65rem; border-radius:8px; font-size:0.82rem; margin-bottom:0.75rem;"></div>
+            <div style="font-size:1.3rem; font-weight:800; margin-bottom:0.75rem;">Total : <span id="pos-tot">0 FCFA</span></div>
+
+            <label style="font-size:0.78rem; font-weight:600; color:var(--text-muted);">Mode de règlement</label>
+            <select id="pos-method" onchange="onPayMethodChange()" style="margin:0.25rem 0 0.75rem;">
+              <option value="cash">Espèces</option>
+              <option value="orange_money">Orange Money</option>
+              <option value="mtn_momo">MTN MoMo</option>
               <option value="card">Carte Bancaire</option>
             </select>
-            <input type="number" id="pos-paid" placeholder="Montant reçu" style="margin-bottom:0.75rem;">
-            <button class="btn btn-primary" style="width:100%;" onclick="checkout()">Valider l'encaissement</button>
+
+            <div id="pos-momo-box" style="display:none; margin-bottom:0.75rem;">
+              <label style="font-size:0.78rem; font-weight:600; color:var(--text-muted);">Référence transaction Mobile Money</label>
+              <input type="text" id="pos-momo-ref" placeholder="Ex: MP261205.1234.A56789">
+            </div>
+
+            <div id="pos-cash-box" style="margin-bottom:0.75rem;">
+              <label style="font-size:0.78rem; font-weight:600; color:var(--text-muted);">Montant reçu (FCFA)</label>
+              <input type="number" id="pos-paid" placeholder="Ex: 10000" oninput="updateChangeDisplay()" style="margin-top:0.25rem;">
+              <div id="pos-change-box" style="margin-top:0.5rem; padding:0.65rem; border-radius:8px; background:#ecfdf5; color:#065f46; font-size:1.1rem; font-weight:800;">
+                Monnaie à rendre : 0 FCFA
+              </div>
+            </div>
+
+            <button id="pos-checkout-btn" class="btn btn-primary" style="width:100%; padding:0.85rem;" onclick="checkout()">Valider l'encaissement</button>
+          </div>
+        </div>
+
+        <!-- MODALE ORDONNANCE / PSYCHOTROPE OBLIGATOIRE -->
+        <div id="presc-modal" class="modal-overlay" style="display:none;">
+          <div class="login-container" style="max-width:480px;">
+            <h3 style="margin-bottom:0.5rem;">Ordonnance Obligatoire Requise</h3>
+            <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:1rem;" id="presc-modal-subtitle">Ce panier contient un médicament soumis à prescription.</p>
+            <form onsubmit="confirmPrescriptionAndCheckout(event)">
+              <div style="margin-bottom:0.75rem;"><label style="font-size:0.8rem;font-weight:600;">Nom complet du patient</label><input id="pm-patient" required></div>
+              <div style="margin-bottom:0.75rem;"><label style="font-size:0.8rem;font-weight:600;">Médecin prescripteur</label><input id="pm-doctor" placeholder="Dr. ..." required></div>
+              <div style="margin-bottom:0.75rem;"><label style="font-size:0.8rem;font-weight:600;">Date de l'ordonnance</label><input type="date" id="pm-date" required></div>
+              <div id="pm-reg-box" style="display:none; margin-bottom:1rem;"><label style="font-size:0.8rem;font-weight:600; color:var(--danger);">N° d'Ordonnancier (Psychotrope / Stupéfiant)</label><input id="pm-regno" placeholder="ORD-2026-..."></div>
+              <div style="display:flex; gap:0.5rem;">
+                <button type="submit" class="btn btn-primary" style="flex:1;">Confirmer & Encaisser</button>
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('presc-modal').style.display='none'">Annuler</button>
+              </div>
+            </form>
           </div>
         </div>
       `;
       renderPOSList();
       renderCart();
+      onPayMethodChange();
     }
 
     function renderPOSList() {
       const q = (document.getElementById('pos-q')?.value || '').toLowerCase();
       const tb = document.getElementById('pos-list');
       if (!tb) return;
-      tb.innerHTML = DRUGS.filter(d => d.name.toLowerCase().includes(q) || (d.barcode||'').includes(q)).map(d => `
+      tb.innerHTML = DRUGS.filter(d => d.name.toLowerCase().includes(q) || (d.generic_name||'').toLowerCase().includes(q) || (d.barcode||'').includes(q)).map(d => {
+        const regBadge = d.prescription_regime === 'psychotropic' ? '<span class="badge badge-danger">Psychotrope</span>' :
+                         (d.prescription_regime === 'prescription' ? '<span class="badge badge-warning">Ordonnance</span>' : '');
+        const expBadge = d.next_expiry_status === 'critical' ? `<span class="badge badge-warning" title="Expire bientôt">${d.next_expiry_fr} (${d.next_expiry_days} j)</span>` :
+                         (d.next_lot_no ? `${d.next_lot_no} (${d.next_expiry_fr || d.next_expiry})` : '-');
+        return `
         <tr>
-          <td><b>${d.name}</b><br><small>${d.pack}</small></td>
-          <td>${d.price.toLocaleString()} F</td>
+          <td><b>${d.name}</b> ${regBadge}<br><small>${d.generic_name ? d.generic_name + ' • ' : ''}${d.pack}</small></td>
+          <td>${fmtFCFA(d.price)}</td>
           <td><span class="badge ${d.sellable>0?'badge-success':'badge-danger'}">${d.sellable}</span></td>
-          <td>${d.next_lot_no || '-'} (${d.next_expiry || '-'})</td>
+          <td>${expBadge}</td>
           <td><button class="btn btn-primary btn-sm" onclick="addCart(${d.id})" ${d.sellable<=0?'disabled':''}>+</button></td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
     }
 
     function addCart(id) {
       const d = DRUGS.find(x => x.id === id);
-      if (!d) return;
+      if (!d || d.sellable <= 0) return alert('Stock indisponible ou lot périmé.');
       const ex = CART.find(x => x.drug_id === id);
-      if (ex) ex.qty += 1; else CART.push({ drug_id: id, name: d.name, price: d.price, qty: 1 });
+      if (ex) {
+        if (ex.qty + 1 > d.sellable) return alert(`Stock maximum vendable atteint (${d.sellable} boîtes disponibles).`);
+        ex.qty += 1;
+      } else {
+        CART.push({
+          drug_id: id, name: d.name, price: d.price, qty: 1, max: d.sellable,
+          regime: d.prescription_regime || 'free',
+          exp_status: d.next_expiry_status, exp_lot: d.next_lot_no, exp_fr: d.next_expiry_fr
+        });
+      }
+      renderCart();
+    }
+
+    function updateCartQty(idx, val) {
+      const q = parseInt(val);
+      if (isNaN(q) || q <= 0) { CART.splice(idx, 1); }
+      else if (q > CART[idx].max) { alert(`Stock vendable insuffisant (max: ${CART[idx].max}).`); CART[idx].qty = CART[idx].max; }
+      else { CART[idx].qty = q; }
+      renderCart();
+    }
+
+    function clearCart() {
+      CART = [];
       renderCart();
     }
 
@@ -1106,28 +1277,121 @@ HTML_PAGE = """<!DOCTYPE html>
       const c = document.getElementById('pos-cart');
       if (!c) return;
       let tot = 0;
-      c.innerHTML = CART.map((it, i) => { tot += it.price * it.qty; return `<div style="display:flex; justify-content:space-between; margin-bottom:0.4rem;"><span>${it.qty}x ${it.name}</span><b>${(it.price*it.qty).toLocaleString()} F</b></div>`; }).join('') || 'Panier vide';
-      document.getElementById('pos-tot').innerText = tot.toLocaleString() + ' F';
+      const warnings = [];
+      c.innerHTML = CART.map((it, i) => {
+        tot += it.price * it.qty;
+        if (it.exp_status === 'critical') {
+          warnings.push(`Lot <b>${it.exp_lot}</b> (${it.name}) expire le <b>${it.exp_fr}</b> — vérifiez avec le patient la durée du traitement.`);
+        }
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:0.45rem 0; border-bottom:1px solid var(--border); gap:0.35rem;">
+            <div style="flex:1;">
+              <div style="font-weight:600; font-size:0.86rem;">${it.name}</div>
+              <small style="color:var(--text-muted);">${fmtFCFA(it.price)}</small>
+            </div>
+            <div style="display:flex; align-items:center; gap:0.25rem;">
+              <button class="btn btn-secondary btn-sm" style="padding:0.2rem 0.45rem;" onclick="updateCartQty(${i}, ${it.qty - 1})">−</button>
+              <input type="number" min="1" max="${it.max}" value="${it.qty}" onchange="updateCartQty(${i}, this.value)" style="width:52px; padding:0.2rem; text-align:center;">
+              <button class="btn btn-secondary btn-sm" style="padding:0.2rem 0.45rem;" onclick="updateCartQty(${i}, ${it.qty + 1})">+</button>
+              <button class="btn btn-danger btn-sm" style="padding:0.2rem 0.45rem;" onclick="updateCartQty(${i}, 0)" title="Retirer">🗑</button>
+            </div>
+          </div>`;
+      }).join('') || '<div style="color:var(--text-muted); font-size:0.88rem; padding:1rem 0;">Panier vide</div>';
+
+      const wBox = document.getElementById('pos-expiry-warn');
+      if (wBox) {
+        if (warnings.length) { wBox.style.display = 'block'; wBox.innerHTML = '⚠️ ' + warnings.join('<br>⚠️ '); }
+        else { wBox.style.display = 'none'; }
+      }
+      document.getElementById('pos-tot').innerText = fmtFCFA(tot);
+      updateChangeDisplay();
     }
 
+    function onPayMethodChange() {
+      const m = document.getElementById('pos-method')?.value || 'cash';
+      const cashBox = document.getElementById('pos-cash-box');
+      const momoBox = document.getElementById('pos-momo-box');
+      if (cashBox) cashBox.style.display = (m === 'cash') ? 'block' : 'none';
+      if (momoBox) momoBox.style.display = (m === 'orange_money' || m === 'mtn_momo') ? 'block' : 'none';
+      updateChangeDisplay();
+    }
+
+    function updateChangeDisplay() {
+      const m = document.getElementById('pos-method')?.value || 'cash';
+      const tot = CART.reduce((a, b) => a + b.price * b.qty, 0);
+      const btn = document.getElementById('pos-checkout-btn');
+      const box = document.getElementById('pos-change-box');
+      if (!btn || !box) return;
+      if (m !== 'cash') {
+        btn.disabled = CART.length === 0;
+        return;
+      }
+      const raw = document.getElementById('pos-paid')?.value;
+      const paid = raw === '' || raw === undefined ? tot : parseInt(raw);
+      if (isNaN(paid) || paid < tot) {
+        box.style.background = '#fef2f2';
+        box.style.color = '#991b1b';
+        box.innerText = 'Montant insuffisant';
+        btn.disabled = true;
+      } else {
+        const diff = paid - tot;
+        box.style.background = '#ecfdf5';
+        box.style.color = '#065f46';
+        box.innerText = 'Monnaie à rendre : ' + fmtFCFA(diff);
+        btn.disabled = CART.length === 0;
+      }
+    }
+
+    let PENDING_PRESC_INFO = null;
     async function checkout() {
       if (!CART.length) return alert('Panier vide');
+      const needsPresc = CART.some(i => i.regime === 'prescription' || i.regime === 'psychotropic');
+      const needsPsycho = CART.some(i => i.regime === 'psychotropic');
+      if (needsPresc && !PENDING_PRESC_INFO) {
+        document.getElementById('pm-date').value = new Date().toISOString().slice(0, 10);
+        document.getElementById('pm-reg-box').style.display = needsPsycho ? 'block' : 'none';
+        document.getElementById('pm-regno').required = needsPsycho;
+        document.getElementById('presc-modal').style.display = 'flex';
+        return;
+      }
+
       const tot = CART.reduce((a, b) => a + b.price * b.qty, 0);
-      const paid = parseInt(document.getElementById('pos-paid').value || tot);
       const method = document.getElementById('pos-method').value;
+      const rawPaid = document.getElementById('pos-paid').value;
+      const paid = method === 'cash' ? parseInt(rawPaid || tot) : tot;
+      if (paid < tot) return alert('Montant reçu insuffisant.');
+
+      const momoOp = (method === 'orange_money' || method === 'mtn_momo') ? method : '';
+      const payRef = document.getElementById('pos-momo-ref')?.value || '';
       const items = CART.map(i => [i.drug_id, i.qty]);
       const idem = 'IDEM-' + Date.now();
+      const pinfo = PENDING_PRESC_INFO;
+      PENDING_PRESC_INFO = null;
+
       try {
-        const res = await api('/sale', 'POST', { idem, items, method, paid });
+        const res = await api('/sale', 'POST', { idem, items, method, paid, prescription_info: pinfo, momo_operator: momoOp, payment_ref: payRef });
         CART = [];
         renderCart();
         openReceipt(res.sale_id);
         loadPOS();
       } catch (e) {
-        await PharmaLocalDB.queueOutbox({ event_id: 'EVT-' + Date.now(), event_type: 'sale', payload: { idem, items, method, paid } });
+        if (e.message && e.message.includes('Ordonnance')) return alert(e.message);
+        await PharmaLocalDB.queueOutbox({ event_id: 'EVT-' + Date.now(), event_type: 'sale', payload: { idem, items, method, paid, prescription_info: pinfo } });
         CART = []; renderCart();
-        alert('Mode Hors-Ligne : Vente sauvegardée dans l Outbox locale.');
+        alert('Mode hors-ligne : vente enregistrée dans la file de synchronisation.');
       }
+    }
+
+    function confirmPrescriptionAndCheckout(e) {
+      e.preventDefault();
+      PENDING_PRESC_INFO = {
+        patient_name: document.getElementById('pm-patient').value.trim(),
+        doctor_name: document.getElementById('pm-doctor').value.trim(),
+        prescription_date: document.getElementById('pm-date').value,
+        register_no: document.getElementById('pm-regno').value.trim()
+      };
+      document.getElementById('presc-modal').style.display = 'none';
+      checkout();
     }
 
     async function openReceipt(id) {
@@ -1149,89 +1413,394 @@ HTML_PAGE = """<!DOCTYPE html>
 
     async function loadSalesView() {
       const rows = await api('/sales');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Journal des Ventes</div><table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Total</th><th>Action</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r.receipt_no}</b></td><td>${r.full_ts}</td><td>${r.cashier_name}</td><td>${r.total.toLocaleString()} F</td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Ticket</button></td></tr>`).join('')}</tbody></table></div>`;
+      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Journal des Ventes</div><table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r.receipt_no}</b></td><td>${fmtDateFR(r.ts)}</td><td>${r.cashier_name}</td><td>${r.method}</td><td>${fmtFCFA(r.total)}</td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Ticket</button></td></tr>`).join('')}</tbody></table></div>`;
     }
 
     async function loadInventoryView() {
       const drugs = await api('/drugs');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Stocks & Péremptions FEFO</div><table><thead><tr><th>Réf</th><th>Médicament</th><th>Prix</th><th>Physique</th><th>Vendable</th><th>Lot FEFO</th></tr></thead><tbody>${drugs.map(d=>`<tr><td><code>${d.ref}</code></td><td><b>${d.name}</b></td><td>${d.price.toLocaleString()} F</td><td>${d.physical}</td><td>${d.sellable}</td><td>${d.next_lot_no||'-'} (${d.next_expiry||'-'})</td></tr>`).join('')}</tbody></table></div>`;
+      window.DRUGS_INV = drugs;
+      const canEdit = ['owner', 'stock', 'pharmacist', 'branch_manager'].includes(CURRENT_USER.role);
+      const canExport = ['owner', 'accountant', 'auditor'].includes(CURRENT_USER.role);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Stocks et Catalogue des Médicaments</span>
+            <div style="display:flex; gap:0.5rem;">
+              ${canExport ? `<a class="btn btn-secondary btn-sm" href="/api/stock/export?token=${localStorage.getItem('token')}">📥 Export Valorisé CSV</a>` : ''}
+              ${canEdit ? `<button class="btn btn-primary btn-sm" onclick="openDrugForm()">+ Nouveau produit</button>` : ''}
+            </div>
+          </div>
+          <input type="text" id="inv-q" placeholder="Rechercher par nom commercial, DCI ou code-barres..." oninput="renderInvTable()" style="margin-bottom:1rem;">
+          <table>
+            <thead><tr><th>Réf</th><th>Médicament (DCI)</th><th>Prix Vente</th><th>Physique</th><th>Vendable</th><th>Lot FEFO</th><th>Actions</th></tr></thead>
+            <tbody id="inv-tbody"></tbody>
+          </table>
+        </div>
+        <div id="drug-modal" class="modal-overlay" style="display:none;">
+          <div class="login-container" style="max-width:620px; max-height:90vh; overflow-y:auto;">
+            <h3 id="dm-title" style="margin-bottom:1rem;">Fiche Médicament</h3>
+            <form onsubmit="saveDrugForm(event)">
+              <input type="hidden" id="dm-id">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-bottom:0.75rem;">
+                <div><label>Nom commercial</label><input id="dm-name" required></div>
+                <div><label>DCI (Nom générique)</label><input id="dm-dci"></div>
+                <div><label>Dosage</label><input id="dm-dosage" placeholder="500mg"></div>
+                <div><label>Forme</label><input id="dm-form" placeholder="Comprimé"></div>
+                <div><label>Conditionnement</label><input id="dm-pack" placeholder="Boîte de 16"></div>
+                <div><label>Réf / CIP</label><input id="dm-ref"></div>
+                <div><label>Code-barres</label><input id="dm-bc"></div>
+                <div><label>Catégorie</label><input id="dm-cat" value="Général"></div>
+                <div><label>Prix de vente (FCFA)</label><input type="number" id="dm-price" required></div>
+                <div><label>Prix d'achat (FCFA)</label><input type="number" id="dm-cost" value="0"></div>
+                <div><label>Prix homologué (FCFA)</label><input type="number" id="dm-app" value="0"></div>
+                <div><label>Seuil alerte stock min</label><input type="number" id="dm-min" value="10"></div>
+                <div><label>Régime d'ordonnance</label><select id="dm-reg"><option value="free">Libre (sans ordonnance)</option><option value="prescription">Ordonnance obligatoire</option><option value="psychotropic">Psychotrope / Stupéfiant</option></select></div>
+                <div><label>Régime TVA</label><select id="dm-vat"><option value="exempt">Exonéré (Médicament)</option><option value="taxable">Taxable (Parapharmacie)</option></select></div>
+              </div>
+              <div style="display:flex; gap:0.5rem;">
+                <button type="submit" class="btn btn-primary" style="flex:1;">Enregistrer</button>
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('drug-modal').style.display='none'">Annuler</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      renderInvTable();
     }
 
-    async function loadReceiveView() {
-      const drugs = await api('/drugs');
-      document.getElementById('main-content').innerHTML = `<div class="card" style="max-width:600px;"><div class="card-title">Réception Fournisseur</div><form onsubmit="submitReceive(event)"><select id="r-drug" style="margin-bottom:0.75rem;">${drugs.map(d=>`<option value="${d.id}">${d.name}</option>`).join('')}</select><input id="r-lot" placeholder="N° Lot" required style="margin-bottom:0.75rem;"><input id="r-exp" placeholder="Péremption (2027-12)" required style="margin-bottom:0.75rem;"><input type="number" id="r-qty" placeholder="Quantité" required style="margin-bottom:0.75rem;"><input type="number" id="r-cost" placeholder="Coût d'achat unitaire (FCFA)" required style="margin-bottom:1rem;"><button type="submit" class="btn btn-primary">Valider Réception</button></form></div>`;
+    function renderInvTable() {
+      const q = (document.getElementById('inv-q')?.value || '').toLowerCase();
+      const canEdit = ['owner', 'stock', 'pharmacist', 'branch_manager'].includes(CURRENT_USER.role);
+      const tb = document.getElementById('inv-tbody');
+      if (!tb) return;
+      tb.innerHTML = (window.DRUGS_INV || []).filter(d => d.name.toLowerCase().includes(q) || (d.generic_name||'').toLowerCase().includes(q) || (d.barcode||'').includes(q)).map(d => `
+        <tr>
+          <td><code>${d.ref || '-'}</code></td>
+          <td><b>${d.name}</b><br><small>${d.generic_name || ''} ${d.dosage || ''}</small></td>
+          <td>${fmtFCFA(d.price)}</td>
+          <td><span class="badge ${d.physical <= d.min_stock ? 'badge-danger' : 'badge-info'}">${d.physical}</span></td>
+          <td>${d.sellable}</td>
+          <td>${d.next_lot_no ? `${d.next_lot_no} (${d.next_expiry_fr || d.next_expiry})` : '-'}</td>
+          <td>
+            <button class="btn btn-secondary btn-sm" onclick="viewAllLots(${d.id}, '${d.name.replace(/'/g, '')}')">Lots</button>
+            ${canEdit ? `<button class="btn btn-secondary btn-sm" onclick="openDrugForm(${d.id})">Modifier</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
     }
-    async function submitReceive(e) {
+
+    function openDrugForm(id=null) {
+      const d = id ? (window.DRUGS_INV || []).find(x => x.id === id) : {};
+      document.getElementById('dm-id').value = id || '';
+      document.getElementById('dm-name').value = d.name || '';
+      document.getElementById('dm-dci').value = d.generic_name || '';
+      document.getElementById('dm-dosage').value = d.dosage || '';
+      document.getElementById('dm-form').value = d.form || '';
+      document.getElementById('dm-pack').value = d.pack || '';
+      document.getElementById('dm-ref').value = d.ref || '';
+      document.getElementById('dm-bc').value = d.barcode || '';
+      document.getElementById('dm-cat').value = d.category || 'Général';
+      document.getElementById('dm-price').value = d.price || '';
+      document.getElementById('dm-cost').value = d.purchase_price || 0;
+      document.getElementById('dm-app').value = d.approved_price || 0;
+      document.getElementById('dm-min').value = d.min_stock || 10;
+      document.getElementById('dm-reg').value = d.prescription_regime || 'free';
+      document.getElementById('dm-vat').value = d.vat_regime || 'exempt';
+      document.getElementById('drug-modal').style.display = 'flex';
+    }
+
+    async function saveDrugForm(e) {
       e.preventDefault();
-      await api('/receive', 'POST', { drug_id: parseInt(document.getElementById('r-drug').value), lot_no: document.getElementById('r-lot').value, expiry: document.getElementById('r-exp').value, qty: parseInt(document.getElementById('r-qty').value), purchase_cost: parseInt(document.getElementById('r-cost').value) });
-      alert('Lot ajouté au stock.'); loadInventoryView();
+      await api('/api/drugs/upsert', 'POST', {
+        id: document.getElementById('dm-id').value || null,
+        name: document.getElementById('dm-name').value,
+        generic_name: document.getElementById('dm-dci').value,
+        dosage: document.getElementById('dm-dosage').value,
+        form: document.getElementById('dm-form').value,
+        pack: document.getElementById('dm-pack').value,
+        ref: document.getElementById('dm-ref').value,
+        barcode: document.getElementById('dm-bc').value,
+        category: document.getElementById('dm-cat').value,
+        price: parseInt(document.getElementById('dm-price').value),
+        purchase_price: parseInt(document.getElementById('dm-cost').value || 0),
+        approved_price: parseInt(document.getElementById('dm-app').value || 0),
+        min_stock: parseInt(document.getElementById('dm-min').value || 10),
+        prescription_regime: document.getElementById('dm-reg').value,
+        vat_regime: document.getElementById('dm-vat').value
+      });
+      document.getElementById('drug-modal').style.display = 'none';
+      loadInventoryView();
+    }
+
+    async function viewAllLots(drugId, drugName) {
+      const s = await api('/stock/' + drugId);
+      const list = (s.lots || []).map(l => `- Lot ${l.lot_no} | Exp: ${l.expiry} | Qté: ${l.qty} | Statut: ${trStatus(l.status)}`).join('\\n');
+      alert(`Lots enregistrés pour ${drugName} :\\n${list || 'Aucun lot'}`);
+    }
+
+    async function loadPsychotropicsView() {
+      const rows = await api('/api/psychotropics');
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Ordonnancier des Psychotropes & Stupéfiants</span>
+            <a class="btn btn-secondary btn-sm" href="/api/psychotropics/export?token=${localStorage.getItem('token')}">📥 Exporter CSV (Inspection)</a>
+          </div>
+          <table>
+            <thead><tr><th>Date</th><th>N° Ordonnancier</th><th>Patient</th><th>Médecin</th><th>Médicament</th><th>Lot</th><th>Qté</th><th>Ticket</th></tr></thead>
+            <tbody>${rows.map(r=>`<tr><td>${r.ts_fr}</td><td><b>${r.register_no}</b></td><td>${r.patient_name}</td><td>${r.doctor_name}</td><td>${r.drug_name}</td><td>${r.lot_no}</td><td>${r.qty}</td><td>${r.receipt_no}</td></tr>`).join('') || '<tr><td colspan="8" style="text-align:center;">Aucune délivrance enregistrée.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function loadInsurancesView() {
+      const ins = await api('/api/insurers');
+      const rec = await api('/api/insurers/receivables');
+      document.getElementById('main-content').innerHTML = `
+        <div class="card" style="max-width:750px;">
+          <div class="card-title">Nouvel Organisme Payeur (Assurance / Mutuelle)</div>
+          <form onsubmit="addInsurer(event)" style="display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:0.5rem;">
+            <input id="ins-name" placeholder="Nom assureur (Activa, Allianz...)" required>
+            <input type="number" id="ins-pct" value="80" placeholder="% Prise en charge" required>
+            <input id="ins-tel" placeholder="Téléphone">
+            <button type="submit" class="btn btn-primary">Ajouter</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-title">Créances Assurances & Ancienneté</div>
+          <table>
+            <thead><tr><th>Date</th><th>Assureur</th><th>Ticket</th><th>Part Assureur</th><th>Ancienneté</th><th>Statut</th></tr></thead>
+            <tbody>${rec.map(r=>`<tr><td>${r.ts_fr}</td><td><b>${r.insurer_name}</b></td><td>${r.receipt_no}</td><td>${fmtFCFA(r.insurer_part)}</td><td>${r.bucket}</td><td>${r.insurer_paid?'<span class="badge badge-success">Réglée</span>':`<button class="btn btn-primary btn-sm" onclick="markInsPaid(${r.id})">Marquer payée</button>`}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;">Aucune créance en cours.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+    async function addInsurer(e) {
+      e.preventDefault();
+      await api('/api/insurers/create', 'POST', { name: document.getElementById('ins-name').value, default_coverage_pct: parseInt(document.getElementById('ins-pct').value), phone: document.getElementById('ins-tel').value });
+      loadInsurancesView();
+    }
+    async function markInsPaid(saleId) {
+      await api('/api/insurers/mark_paid', 'POST', { sale_id: saleId });
+      loadInsurancesView();
     }
 
     async function loadPatientsView() {
       const prescs = await api('/prescriptions');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Patients & Ordonnances (Accès restreint & audité)</div><table><thead><tr><th>Patient</th><th>Médecin</th><th>Médicament</th><th>Posologie</th><th>Renouvellements</th></tr></thead><tbody>${prescs.map(p=>`<tr><td><b>${p.customer_name}</b></td><td>${p.doctor}</td><td>${p.drug_name}</td><td>${p.posology}</td><td>${p.refills_left}</td></tr>`).join('')}</tbody></table></div>`;
+      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Patients & Ordonnances</div><table><thead><tr><th>Patient</th><th>Médecin</th><th>Médicament</th><th>Posologie</th><th>Renouvellements</th><th>Statut</th></tr></thead><tbody>${prescs.map(p=>`<tr><td><b>${p.customer_name}</b></td><td>${p.doctor}</td><td>${p.drug_name}</td><td>${p.posology}</td><td>${p.refills_left}</td><td><span class="badge badge-info">${trStatus(p.status)}</span></td></tr>`).join('')}</tbody></table></div>`;
     }
 
-    async function loadFinanceView() {
-      const f = await api('/api/finance/pnl');
-      const warn = f.incomplete_cost_data ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem;">⚠️ <b>Données incomplètes</b> : ${f.missing_cost_lines_count} ligne(s) vendue(s) n'ont pas de coût d'achat. Aucune marge fictive n'est estimée.</div>` : '';
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Finances & Compte de Résultat (P&L)</div>${warn}<div class="kpi-grid"><div class="kpi-card"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-val">${f.total_revenue.toLocaleString()} F</div></div><div class="kpi-card sec"><div class="kpi-label">Coût des ventes (COGS)</div><div class="kpi-val">${f.cogs.toLocaleString()} F</div></div><div class="kpi-card"><div class="kpi-label">Bénéfice Brut (${f.gross_margin_pct}%)</div><div class="kpi-val">${f.gross_profit.toLocaleString()} F</div></div><div class="kpi-card dng"><div class="kpi-label">Résultat Net</div><div class="kpi-val">${f.net_profit.toLocaleString()} F</div></div></div></div>`;
+    async function loadFinanceView(period='month') {
+      const f = await api('/api/finance/pnl?period=' + period);
+      const warn = f.incomplete_cost_data ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem;">⚠️ <b>Données incomplètes</b> : ${f.missing_cost_lines_count} ligne(s) vendue(s) n'ont pas de coût d'achat renseigné.</div>` : '';
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Finances & Compte de Résultat (${fmtDateFR(f.start_date)} au ${fmtDateFR(f.end_date)})</span>
+            <select onchange="loadFinanceView(this.value)" style="width:auto;">
+              <option value="today" ${period==='today'?'selected':''}>Aujourd'hui</option>
+              <option value="7d" ${period==='7d'?'selected':''}>7 derniers jours</option>
+              <option value="month" ${period==='month'?'selected':''}>Ce mois</option>
+              <option value="prev_month" ${period==='prev_month'?'selected':''}>Mois précédent</option>
+              <option value="all" ${period==='all'?'selected':''}>Tout l'historique</option>
+            </select>
+          </div>
+          ${warn}
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-val">${fmtFCFA(f.total_revenue)}</div><div class="kpi-sub">Exonéré : ${fmtFCFA(f.exempt_revenue)} • Taxable : ${fmtFCFA(f.taxable_revenue)}</div></div>
+            <div class="kpi-card sec"><div class="kpi-label">Coût d'achat produits vendus</div><div class="kpi-val">${fmtFCFA(f.cogs)}</div><div class="kpi-sub">TVA collectée (${f.vat_rate}%) : ${fmtFCFA(f.vat_collected)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Marge brute (${f.gross_margin_pct} %)</div><div class="kpi-val">${fmtFCFA(f.gross_profit)}</div><div class="kpi-sub">Charges déduites : ${fmtFCFA(f.operating_expenses)}</div></div>
+            <div class="kpi-card dng"><div class="kpi-label">Résultat net</div><div class="kpi-val">${fmtFCFA(f.net_profit)}</div><div class="kpi-sub">Valeur stock achat : ${fmtFCFA(f.inventory_valuation)}</div></div>
+          </div>
+        </div>
+        <div class="card" style="max-width:750px;">
+          <div class="card-title">Saisir une Charge d'Exploitation</div>
+          <form onsubmit="submitExpense(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem;">
+            <select id="exp-cat">
+              <option value="loyer">Loyer</option>
+              <option value="salaires">Salaires</option>
+              <option value="eneo">Électricité / ENEO</option>
+              <option value="carburant">Carburant groupe</option>
+              <option value="gardiennage">Gardiennage</option>
+              <option value="internet">Internet</option>
+              <option value="logiciel">Abonnement logiciel</option>
+              <option value="impots">Impôts & taxes</option>
+              <option value="autres">Autres charges</option>
+            </select>
+            <select id="exp-freq"><option value="ponctuelle">Ponctuelle</option><option value="mensuelle">Mensuelle</option></select>
+            <input type="number" id="exp-amt" placeholder="Montant FCFA" min="1" required>
+            <input id="exp-desc" placeholder="Libellé" required>
+            <button type="submit" class="btn btn-primary">Enregistrer</button>
+          </form>
+        </div>
+      `;
     }
-
-    function loadClosingView() {
-      document.getElementById('main-content').innerHTML = `<div class="card" style="max-width:500px;"><div class="card-title">Clôture Z de Caisse</div><form onsubmit="submitZ(event)"><input type="number" id="z-init" value="50000" style="margin-bottom:0.75rem;"><input type="number" id="z-cnt" placeholder="Espèces comptées" required style="margin-bottom:1rem;"><button type="submit" class="btn btn-primary">Valider Clôture Z</button></form></div>`;
-    }
-    async function submitZ(e) {
+    async function submitExpense(e) {
       e.preventDefault();
-      const res = await api('/cash_closing', 'POST', { initial_cash: parseInt(document.getElementById('z-init').value), counted_cash: parseInt(document.getElementById('z-cnt').value) });
-      alert(`Clôture validée. Écart: ${res.diff_cash} F (${res.status})`);
+      await api('/api/expenses/create', 'POST', {
+        category: document.getElementById('exp-cat').value,
+        frequency: document.getElementById('exp-freq').value,
+        amount: parseInt(document.getElementById('exp-amt').value),
+        description: document.getElementById('exp-desc').value
+      });
+      loadFinanceView('month');
     }
 
-    async function loadAuditView() {
-      const a = await api('/api/audit');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Audit Antifraude & Anomalies</div>${a.anomalies.map(x=>`<div class="badge badge-danger" style="margin-bottom:0.5rem;">⚠️ ${x.type}: ${x.detail}</div>`).join('<br>')}<table style="margin-top:1rem;"><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Détails</th></tr></thead><tbody>${a.logs.map(l=>`<tr><td>${l.ts}</td><td><b>${l.username||'Sys'}</b></td><td>${l.action}</td><td><code>${l.data}</code></td></tr>`).join('')}</tbody></table></div>`;
+    async function loadAuditView(dateF='', userF='', actF='') {
+      const a = await api(`/api/audit?date=${encodeURIComponent(dateF)}&user=${encodeURIComponent(userF)}&action=${encodeURIComponent(actF)}`);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Sécurité, Anomalies & Journal d'Audit</span>
+            <div style="display:flex; gap:0.5rem;">
+              <input type="date" id="aud-date" value="${dateF}" onchange="loadAuditView(this.value)" style="width:auto;">
+              <input id="aud-user" value="${userF}" placeholder="Filtrer utilisateur..." onchange="loadAuditView(document.getElementById('aud-date').value, this.value)" style="width:150px;">
+            </div>
+          </div>
+          ${a.anomalies.length ? `<div style="margin-bottom:1rem;">${a.anomalies.map(x=>`<span class="badge badge-danger" style="margin-right:0.5rem;">⚠️ ${x.type} : ${x.detail}</span>`).join('')}</div>` : '<div style="margin-bottom:1rem; color:var(--primary-dark);">✅ Aucune anomalie critique détectée.</div>'}
+          <table>
+            <thead><tr><th>Date & Heure</th><th>Employé</th><th>Action</th><th>Détails</th></tr></thead>
+            <tbody>${a.logs.map(l=>`<tr><td>${l.ts_fr}</td><td><b>${l.username||'Système'}</b></td><td><span class="badge badge-info">${l.action_label}</span></td><td>${l.detail_text}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;">Aucun événement.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
     }
 
     async function loadBranchesView() {
       const b = await api('/api/branches');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Succursales de l'Organisation</div><table><thead><tr><th>Nom</th><th>Ville</th><th>Adresse</th><th>Statut</th></tr></thead><tbody>${b.map(x=>`<tr><td><b>${x.name}</b></td><td>${x.city}</td><td>${x.address}</td><td><span class="badge badge-success">Active</span></td></tr>`).join('')}</tbody></table></div>`;
+      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Succursales de l'Organisation</div><table><thead><tr><th>Nom</th><th>Ville</th><th>Adresse</th><th>Statut</th></tr></thead><tbody>${b.map(x=>`<tr><td><b>${x.name}</b></td><td>${x.city}</td><td>${x.address}</td><td><span class="badge badge-success">Actif</span></td></tr>`).join('')}</tbody></table></div>`;
     }
 
     async function loadUsersView() {
       const u = await api('/users');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Personnel & Rôles</div><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th></tr></thead><tbody>${u.map(x=>`<tr><td><b>${x.username}</b></td><td>${x.full_name}</td><td><span class="badge badge-info">${x.role}</span></td><td><span class="badge ${x.active?'badge-success':'badge-danger'}">${x.active?'Actif':'Bloqué'}</span></td></tr>`).join('')}</tbody></table></div>`;
+      document.getElementById('main-content').innerHTML = `
+        <div class="card" style="max-width:850px;">
+          <div class="card-title">Ajouter un Employé</div>
+          <form onsubmit="createEmp(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem;">
+            <input id="u-uname" placeholder="Identifiant" required>
+            <input id="u-fname" placeholder="Nom complet" required>
+            <input type="password" id="u-pw" placeholder="Mot de passe (≥8 car.)" required>
+            <select id="u-role"><option value="cashier">Caissier</option><option value="stock">Magasinier</option><option value="pharmacist">Pharmacien</option><option value="accountant">Comptable</option></select>
+            <button type="submit" class="btn btn-primary">Créer</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-title">Personnel & Rôles de l'Officine</div>
+          <table>
+            <thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Actions</th></tr></thead>
+            <tbody>${u.map(x=>`
+              <tr>
+                <td><b>${x.username}</b></td>
+                <td>${x.full_name}</td>
+                <td><span class="badge badge-info">${trRole(x.role)}</span></td>
+                <td><span class="badge ${x.active?'badge-success':'badge-danger'}">${x.active?'Actif':'Désactivé'}</span></td>
+                <td>
+                  ${x.id !== CURRENT_USER.id ? `
+                    <button class="btn btn-secondary btn-sm" onclick="toggleEmp(${x.id}, ${x.active?0:1})">${x.active?'Désactiver':'Activer'}</button>
+                    <button class="btn btn-secondary btn-sm" onclick="resetEmpPw(${x.id})">Réinit. MDP</button>
+                  ` : '<small>Compte actuel</small>'}
+                </td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+    async function createEmp(e) {
+      e.preventDefault();
+      await api('/user/create', 'POST', { username: document.getElementById('u-uname').value, full_name: document.getElementById('u-fname').value, password: document.getElementById('u-pw').value, role: document.getElementById('u-role').value });
+      loadUsersView();
+    }
+    async function toggleEmp(id, active) {
+      await api('/user/toggle_active', 'POST', { user_id: id, active });
+      loadUsersView();
+    }
+    async function resetEmpPw(id) {
+      const pw = prompt('Nouveau mot de passe (min 8 caractères en production) :');
+      if (!pw) return;
+      await api('/api/users/update', 'POST', { user_id: id, new_password: pw });
+      alert('Mot de passe mis à jour.');
     }
 
     async function loadSettingsView() {
       const s = await api('/api/settings');
       const p = await api('/api/ping').catch(() => ({ version: '?', commit: '?' }));
       document.getElementById('main-content').innerHTML = `
-        <div class="card" style="max-width:650px;">
+        <div class="card" style="max-width:780px;">
           <div class="card-title">
             <span>Paramètres de l'Officine</span>
             <span class="badge badge-info">Build ${p.version || ''} (${p.commit || ''})</span>
           </div>
           <form onsubmit="saveSet(event)">
-            <label>Nom Pharmacie</label><input id="s-name" value="${s.name||''}" style="margin-bottom:0.75rem;">
-            <label>Adresse</label><input id="s-addr" value="${s.address||''}" style="margin-bottom:0.75rem;">
-            <label>Format Ticket</label><select id="s-fmt" style="margin-bottom:1rem;"><option value="80mm" ${s.receipt_format==='80mm'?'selected':''}>80 mm</option><option value="58mm" ${s.receipt_format==='58mm'?'selected':''}>58 mm</option></select>
-            <button type="submit" class="btn btn-primary">Enregistrer</button>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; margin-bottom:0.75rem;">
+              <div><label style="font-size:0.8rem;font-weight:600;">Nom de la pharmacie</label><input id="s-name" value="${s.name||''}" required></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Ville</label><input id="s-city" value="${s.city||'Douala'}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Adresse complète</label><input id="s-addr" value="${s.address||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Téléphone</label><input id="s-phone" value="${s.phone||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">WhatsApp</label><input id="s-wa" value="${s.whatsapp||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">E-mail</label><input id="s-email" value="${s.email||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Pharmacien titulaire</label><input id="s-owner" value="${s.owner_name||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">N° d'inscription à l'Ordre</label><input id="s-ordre" value="${s.ordre_no||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">N° Autorisation d'ouverture</label><input id="s-auth" value="${s.opening_auth||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">NIU (Numéro fiscal)</label><input id="s-niu" value="${s.tax_id||''}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Horaires d'ouverture</label><input id="s-hours" value="${s.opening_hours||'07h30 - 21h00'}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Format ticket</label><select id="s-fmt"><option value="80mm" ${s.receipt_format==='80mm'?'selected':''}>80 mm</option><option value="58mm" ${s.receipt_format==='58mm'?'selected':''}>58 mm</option></select></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Taux TVA (%)</label><input type="number" step="0.01" id="s-vat" value="${s.vat_rate||19.25}"></div>
+              <div><label style="font-size:0.8rem;font-weight:600;">Seuil alerte péremption (j)</label><input type="number" id="s-warn" value="${s.expiry_warn_days||90}"></div>
+            </div>
+            <div style="margin-bottom:0.75rem;"><label style="font-size:0.8rem;font-weight:600;">Mentions en bas du ticket</label><input id="s-footer" value="${s.footer||''}"></div>
+            <div style="margin-bottom:1rem; padding:0.75rem; background:#f8fafc; border-radius:8px;">
+              <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.86rem; font-weight:600; cursor:pointer;">
+                <input type="checkbox" id="s-cashier-rec" style="width:auto;" ${s.allow_cashier_receive===1?'checked':''}>
+                Autoriser exceptionnellement le caissier à réceptionner les livraisons (désactivé par défaut — antifraude)
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">Enregistrer les paramètres</button>
           </form>
         </div>`;
     }
     async function saveSet(e) {
       e.preventDefault();
-      await api('/api/settings', 'POST', { name: document.getElementById('s-name').value, address: document.getElementById('s-addr').value, receipt_format: document.getElementById('s-fmt').value });
+      await api('/api/settings', 'POST', {
+        name: document.getElementById('s-name').value,
+        city: document.getElementById('s-city').value,
+        address: document.getElementById('s-addr').value,
+        phone: document.getElementById('s-phone').value,
+        whatsapp: document.getElementById('s-wa').value,
+        email: document.getElementById('s-email').value,
+        owner_name: document.getElementById('s-owner').value,
+        ordre_no: document.getElementById('s-ordre').value,
+        opening_auth: document.getElementById('s-auth').value,
+        tax_id: document.getElementById('s-niu').value,
+        opening_hours: document.getElementById('s-hours').value,
+        receipt_format: document.getElementById('s-fmt').value,
+        vat_rate: parseFloat(document.getElementById('s-vat').value || 19.25),
+        expiry_warn_days: parseInt(document.getElementById('s-warn').value || 90),
+        footer: document.getElementById('s-footer').value,
+        allow_cashier_receive: document.getElementById('s-cashier-rec').checked ? 1 : 0
+      });
       alert('Paramètres enregistrés.'); initSession();
     }
 
     async function loadSubscriptionView() {
       const s = await api('/api/settings');
-      document.getElementById('main-content').innerHTML = `<div class="card" style="max-width:600px;"><div class="card-title">Mon Abonnement SaaS (SasPay)</div><p style="margin-bottom:1rem;">Statut : <b>${s.subscription_status}</b> • Expire le : <b>${s.subscription_expires_at}</b></p><button class="btn btn-primary" onclick="paySasPay(1)">Renouveler 1 Mois (Orange/MTN MoMo)</button></div>`;
+      const expFr = fmtDateFR(s.subscription_expires_at);
+      document.getElementById('main-content').innerHTML = `
+        <div class="card" style="max-width:650px;">
+          <div class="card-title">Mon abonnement PharmaClair</div>
+          <p style="margin-bottom:0.5rem;">Formule actuelle : <b>Professionnel — 35 000 FCFA / mois</b></p>
+          <p style="margin-bottom:1.25rem;">Statut : <span class="badge badge-success">${trStatus(s.subscription_status)}</span> • Expire le : <b>${expFr}</b></p>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="paySasPay(1)">Renouveler 1 Mois (35 000 FCFA)</button>
+            <button class="btn btn-secondary" onclick="paySasPay(3)">Renouveler 3 Mois (95 000 FCFA)</button>
+          </div>
+        </div>`;
     }
     async function paySasPay(m) {
       const res = await api('/api/subscription/pay', 'POST', { months: m, method: 'orange_money', phone: '+237699000000' });
-      alert(`Abonnement renouvelé ! Réf SasPay: ${res.payment_ref}`); loadSubscriptionView();
+      alert(`Abonnement renouvelé ! Réf : ${res.payment_ref} • Montant : ${fmtFCFA(res.amount)}`);
+      loadSubscriptionView();
     }
 
     window.addEventListener('DOMContentLoaded', () => { PharmaLocalDB.init(); initSession(); });
@@ -1268,10 +1837,10 @@ def make_handler(c):
                 demo_html = ""
                 if DEMO_MODE:
                     demo_html = """<div style="margin-top:1.25rem; background:#f8fafc; padding:0.85rem; border-radius:8px;">
-                      <div style="font-size:0.78rem; font-weight:700; color:var(--text-muted); margin-bottom:0.4rem;">Environnements de démonstration isolés :</div>
-                      <span class="demo-pill" onclick="fillL('superadmin','admin123')">⚡ Super Admin</span>
-                      <span class="demo-pill" onclick="fillL('titulaire','admin123')">🏥 Pharmacie A (Owner)</span>
-                      <span class="demo-pill" onclick="fillL('caissier1','caisse123')">🛒 Pharmacie A (Caissier)</span>
+                      <div style="font-size:0.78rem; font-weight:700; color:var(--text-muted); margin-bottom:0.4rem;">Comptes de démonstration isolés :</div>
+                      <span class="demo-pill" onclick="fillL('titulaire','admin123')">Titulaire (Officine)</span>
+                      <span class="demo-pill" onclick="fillL('caissier1','caisse123')">Caissier</span>
+                      <span class="demo-pill" onclick="fillL('magasinier','stock123')">Magasinier</span>
                     </div>"""
                 return self._send(200, HTML_PAGE.replace("<!--DEMO_ACCOUNTS-->", demo_html), "text/html; charset=utf-8")
             if method == "GET" and path in ("/manifest.webmanifest", "/manifest.json"):
@@ -1359,9 +1928,39 @@ def make_handler(c):
                 if method == "GET" and path == "/owner/stats":
                     return self._send(200, pharmacy_ops.owner_dashboard_stats(c, u))
                 if method == "GET" and path == "/api/finance/pnl":
-                    return self._send(200, pharmacy_ops.get_finance_pnl(c, u))
+                    return self._send(200, pharmacy_ops.get_finance_pnl(
+                        c, u, qs.get("period", ["all"])[0], qs.get("start", [None])[0], qs.get("end", [None])[0]
+                    ))
+                if method == "POST" and path == "/api/expenses/create":
+                    return self._send(200, {"expense_id": pharmacy_ops.record_expense(
+                        c, u, int(body["amount"]), body.get("category", "autres"), body.get("description", ""), body.get("frequency", "ponctuelle")
+                    )})
+                if method == "GET" and path == "/api/expenses":
+                    return self._send(200, pharmacy_ops.list_expenses(c, u))
                 if method == "GET" and path == "/api/audit":
-                    return self._send(200, pharmacy_ops.get_audit_logs_and_anomalies(c, u))
+                    return self._send(200, pharmacy_ops.get_audit_logs_and_anomalies(
+                        c, u, qs.get("date", [""])[0], qs.get("user", [""])[0], qs.get("action", [""])[0]
+                    ))
+                if method == "POST" and path == "/api/drugs/upsert":
+                    return self._send(200, {"drug_id": pharmacy_ops.upsert_drug(c, u, body)})
+                if method == "GET" and path == "/api/stock/export":
+                    return self._send(200, pharmacy_ops.export_stock_valuation_csv(c, u), "text/csv; charset=utf-8")
+                if method == "GET" and path == "/api/insurers":
+                    return self._send(200, pharmacy_ops.list_insurers(c, u))
+                if method == "POST" and path == "/api/insurers/create":
+                    return self._send(200, {"insurer_id": pharmacy_ops.create_insurer(c, u, body["name"], int(body.get("default_coverage_pct", 80)), body.get("phone", ""), body.get("email", ""))})
+                if method == "GET" and path == "/api/insurers/receivables":
+                    return self._send(200, pharmacy_ops.list_insurance_receivables(c, u))
+                if method == "POST" and path == "/api/insurers/mark_paid":
+                    return self._send(200, pharmacy_ops.mark_insurance_paid(c, u, int(body["sale_id"])))
+                if method == "POST" and path == "/user/create":
+                    pharmacy_ops.create_user(c, u, body["username"], body["password"], body["role"], full_name=body.get("full_name", ""), email=body.get("email", ""))
+                    return self._send(200, {"status": "ok"})
+                if method == "POST" and path == "/user/toggle_active":
+                    pharmacy_ops.toggle_user_active(c, u, int(body["user_id"]), body["active"])
+                    return self._send(200, {"status": "ok"})
+                if method == "POST" and path == "/api/users/update":
+                    return self._send(200, pharmacy_ops.update_user_details(c, u, int(body["user_id"]), body))
                 if method == "GET" and path == "/api/branches":
                     return self._send(200, pharmacy_ops.list_branches(c, u))
                 if method == "GET" and path == "/users":
@@ -1373,7 +1972,21 @@ def make_handler(c):
                 if method == "POST" and path == "/receive":
                     return self._send(200, {"lot_id": pharmacy_ops.receive(c, u, int(body["drug_id"]), body["lot_no"], body["expiry"], int(body["qty"]), int(body.get("purchase_cost", 0)))})
                 if method == "POST" and path == "/sale":
-                    return self._send(200, {"sale_id": pharmacy_ops.sell(c, u, body["idem"], body["items"], body["method"], body.get("paid"))})
+                    return self._send(200, {"sale_id": pharmacy_ops.sell(
+                        c, u, body["idem"], body["items"], body["method"], body.get("paid"),
+                        customer_id=body.get("customer_id"), prescription_id=body.get("prescription_id"),
+                        discount=int(body.get("discount", 0)),
+                        prescription_info=body.get("prescription_info"),
+                        momo_operator=body.get("momo_operator", ""),
+                        payment_ref=body.get("payment_ref", ""),
+                        insurer_id=body.get("insurer_id"),
+                        insurer_part=int(body.get("insurer_part", 0)),
+                        patient_part=body.get("patient_part")
+                    )})
+                if method == "GET" and path == "/api/psychotropics":
+                    return self._send(200, pharmacy_ops.list_psychotropic_register(c, u))
+                if method == "GET" and path == "/api/psychotropics/export":
+                    return self._send(200, pharmacy_ops.export_psychotropic_csv(c, u), "text/csv; charset=utf-8")
                 if method == "GET" and len(p) >= 3 and p[1] == "receipt":
                     return self._send(200, pharmacy_ops.receipt(c, u, int(p[2]), reprint=True))
                 if method == "GET" and path == "/sales":
@@ -1413,9 +2026,11 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(line_buffering=True)
     except Exception:
         pass
-    db_file = os.environ.get("DB", "pharmaclair.db")
+    default_db = "pharmaclair_demo.db" if DEMO_MODE else "pharmaclair.db"
+    db_file = os.environ.get("DB", default_db)
     conn = schema.connect(db_file)
-    seed_enterprise.seed_enterprise_data(conn)
+    if DEMO_MODE or not conn.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+        seed_enterprise.seed_enterprise_data(conn)
 
     primary_port = int(os.environ.get("PORT", 8000))
     handler = make_handler(conn)
