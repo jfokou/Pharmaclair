@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v7';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v8';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -700,32 +700,157 @@ HTML_PAGE = """<!DOCTYPE html>
         `;
         loadOwnerDashboard();
       } else {
-        nav.innerHTML = `
-          <div class="nav-section">OPÉRATIONS QUOTIDIENNES</div>
-          <button class="nav-btn active" onclick="loadEmployeeWorkspace()">Mon espace de travail</button>
-          ${(hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadPOS()">Point de vente</button>` : ''}
-          ${(hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>` : ''}
-          ${hasPerm('cash_count') ? `<button class="nav-btn" onclick="loadMyCashRegister()">Ma caisse</button>` : ''}
-          <div class="nav-section">OPÉRATIONS PHARMACEUTIQUES</div>
-          ${hasPerm('customers') ? `<button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>` : ''}
-          ${canRx ? `<button class="nav-btn" onclick="${hasPerm('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>` : ''}
-          ${hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>` : ''}
-          ${hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>` : ''}
-          ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>` : ''}
-          ${hasPerm('count') ? `<button class="nav-btn" onclick="loadPhysicalCountModule()">Inventaire physique</button>` : ''}
-          ${canPO ? `<button class="nav-btn" onclick="loadPurchaseOrdersModule()">Bons de commande</button>` : ''}
-          ${hasPerm('block') ? `<button class="nav-btn" onclick="loadDestructionModule()">Destruction périmés</button>` : ''}
-          ${canReceive ? `<button class="nav-btn" onclick="loadSupplierReturnsModule()">Retours fournisseur</button>` : ''}
-          <div class="nav-section">MON TRAVAIL</div>
-          ${hasPerm('tasks') ? `<button class="nav-btn" onclick="loadTasksModule()">Mes tâches</button>` : ''}
-          ${hasPerm('requests') ? `<button class="nav-btn" onclick="loadApprovalsModule()">Mes demandes</button>` : ''}
-          ${isFin ? `<div class="nav-section">FINANCES</div><button class="nav-btn" onclick="loadFinanceView()">Compte de Résultat</button>` : ''}
-        `;
-        loadEmployeeWorkspace();
+        const sec = (title, items) => {
+          const valid = items.filter(Boolean);
+          return valid.length ? `<div class="nav-section">${title}</div>` + valid.join('') : '';
+        };
+        const isAcc = (r === 'accountant' || (isFin && !hasPerm('sell') && !hasPerm('stock_view')));
+        if (isAcc) {
+          nav.innerHTML = sec('COMPTABILITÉ & FINANCES', [
+            `<button class="nav-btn active" onclick="loadAccountantDashboard()">Tableau de bord</button>`,
+            `<button class="nav-btn" onclick="loadSalesView()">Journal des ventes</button>`,
+            `<button class="nav-btn" onclick="loadCashClosingsHistoryView()">Clôtures & Rapports Z</button>`,
+            `<button class="nav-btn" onclick="loadInsurancesView()">Créances assurances</button>`,
+            `<button class="nav-btn" onclick="loadPurchasesFinanceView()">Achats fournisseurs</button>`,
+            `<button class="nav-btn" onclick="loadFinanceView()">Compte de Résultat & Charges</button>`,
+            hasPerm('exports') ? `<button class="nav-btn" onclick="loadExportsView()">Exports & SYSCOHADA</button>` : ''
+          ]);
+          loadAccountantDashboard();
+        } else {
+          nav.innerHTML =
+            sec('OPÉRATIONS QUOTIDIENNES', [
+              `<button class="nav-btn active" onclick="loadEmployeeWorkspace()">Mon espace de travail</button>`,
+              (hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadPOS()">Point de vente</button>` : '',
+              (hasPerm('own_sales') || hasPerm('sell')) ? `<button class="nav-btn" onclick="loadSalesView()">Ventes et encaissements</button>` : '',
+              hasPerm('cash_count') ? `<button class="nav-btn" onclick="loadMyCashRegister()">Ma caisse</button>` : ''
+            ]) +
+            sec('OPÉRATIONS PHARMACEUTIQUES', [
+              hasPerm('customers') ? `<button class="nav-btn" onclick="loadCustomersModule()">Dossiers clients</button>` : '',
+              canRx ? `<button class="nav-btn" onclick="${hasPerm('prescription_view_all') ? 'loadPatientsView()' : 'loadPrescriptionIntakeModule()'}">Ordonnances</button>` : '',
+              hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadInventoryView()">Stocks et catalogue</button>` : '',
+              hasPerm('stock_view') ? `<button class="nav-btn" onclick="loadExpiringModule()">Péremptions</button>` : '',
+              canReceive ? `<button class="nav-btn" onclick="loadSupplierReceptionModule()">Réception fournisseur</button>` : '',
+              hasPerm('count') ? `<button class="nav-btn" onclick="loadPhysicalCountModule()">Inventaire physique</button>` : '',
+              canPO ? `<button class="nav-btn" onclick="loadPurchaseOrdersModule()">Bons de commande</button>` : '',
+              hasPerm('block') ? `<button class="nav-btn" onclick="loadDestructionModule()">Destruction périmés</button>` : '',
+              canReceive ? `<button class="nav-btn" onclick="loadSupplierReturnsModule()">Retours fournisseur</button>` : ''
+            ]) +
+            sec('MON TRAVAIL', [
+              hasPerm('tasks') ? `<button class="nav-btn" onclick="loadTasksModule()">Mes tâches</button>` : '',
+              hasPerm('requests') ? `<button class="nav-btn" onclick="loadApprovalsModule()">Mes demandes</button>` : ''
+            ]) +
+            sec('FINANCES', [
+              isFin ? `<button class="nav-btn" onclick="loadFinanceView()">Compte de Résultat</button>` : ''
+            ]);
+          loadEmployeeWorkspace();
+        }
       }
     }
 
+    async function loadAccountantDashboard() {
+      const [d, s] = await Promise.all([api('/api/finance/dashboard'), api('/api/settings').catch(() => ({}))]);
+      if (s.name) document.getElementById('topbar-org-name').innerText = s.name;
+      const diffPct = d.prev_month_revenue > 0 ? (((d.month_revenue - d.prev_month_revenue) / d.prev_month_revenue) * 100).toFixed(1) : '0.0';
+      document.getElementById('main-content').innerHTML = `
+        <div style="margin-bottom:1.25rem;">
+          <h2 style="font-size:1.5rem; font-weight:800;">Tableau de bord Comptable</h2>
+          <p style="font-size:0.9rem; color:var(--text-muted); margin-top:0.2rem;">Suivi financier, TVA, créances assurances et clôtures de caisse</p>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card" style="cursor:pointer;" onclick="loadSalesView()"><div class="kpi-label">CA du mois</div><div class="kpi-val">${fmtFCFA(d.month_revenue)}</div><div class="kpi-sub">vs mois préc. (${fmtFCFA(d.prev_month_revenue)}) : ${diffPct >= 0 ? '+' : ''}${diffPct} %</div></div>
+          <div class="kpi-card sec" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Marge brute</div><div class="kpi-val">${d.gross_margin_pct} %</div><div class="kpi-sub">TVA collectée : ${fmtFCFA(d.vat_collected)}</div></div>
+          <div class="kpi-card acc" style="cursor:pointer;" onclick="loadFinanceView('month')"><div class="kpi-label">Charges du mois</div><div class="kpi-val">${fmtFCFA(d.month_expenses)}</div><div class="kpi-sub">Résultat net : ${fmtFCFA(d.month_net_profit)}</div></div>
+          <div class="kpi-card dng" style="cursor:pointer;" onclick="loadInsurancesView()"><div class="kpi-label">Créances assurances</div><div class="kpi-val">${fmtFCFA(d.receivables_total)}</div><div class="kpi-sub">${d.receivables_count} dossier(s) en attente</div></div>
+          <div class="kpi-card" style="cursor:pointer;" onclick="loadCashClosingsHistoryView()"><div class="kpi-label">Écarts de caisse (mois)</div><div class="kpi-val">${fmtFCFA(d.cash_discrepancies_abs)}</div><div class="kpi-sub">${d.cash_discrepancies_count} clôture(s) avec écart</div></div>
+          <div class="kpi-card sec"><div class="kpi-label">Valeur du stock (achat)</div><div class="kpi-val">${fmtFCFA(d.inventory_valuation)}</div><div class="kpi-sub">CA taxable : ${fmtFCFA(d.taxable_revenue)}</div></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Accès rapides Comptabilité & Exports</div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="loadSalesView()">Journal des ventes</button>
+            <button class="btn btn-secondary" onclick="loadCashClosingsHistoryView()">Clôtures & Rapports Z</button>
+            <button class="btn btn-secondary" onclick="loadInsurancesView()">Créances assurances</button>
+            <button class="btn btn-secondary" onclick="loadPurchasesFinanceView()">Achats fournisseurs</button>
+            <button class="btn btn-secondary" onclick="loadFinanceView()">Compte de résultat & Charges</button>
+            <a class="btn btn-secondary" href="/api/finance/export/syscohada">📥 Export SYSCOHADA</a>
+          </div>
+        </div>
+      `;
+    }
+
+    async function loadCashClosingsHistoryView() {
+      const rows = await api('/api/cash_closings');
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">Historique des Clôtures de Caisse & Rapports Z (Lecture seule)</div>
+          <table>
+            <thead><tr><th>Caissier</th><th>Ouverture</th><th>Clôture</th><th>Fond initial</th><th>Attendu (Esp.)</th><th>Compté (Esp.)</th><th>Écart</th><th>Autres déclarés</th><th>Commentaire</th></tr></thead>
+            <tbody>${rows.map(r => `
+              <tr>
+                <td><b>${r.cashier_full_name || r.cashier_name}</b></td>
+                <td>${r.opened_at_fr || '-'}</td>
+                <td>${r.closed_at_fr || '<span class="badge badge-info">Ouverte</span>'}</td>
+                <td>${fmtFCFA(r.opening_balance)}</td>
+                <td>${r.expected_cash !== null ? fmtFCFA(r.expected_cash) : '-'}</td>
+                <td>${r.counted_cash !== null ? fmtFCFA(r.counted_cash) : '-'}</td>
+                <td><span class="badge ${(r.diff_cash||0)===0?'badge-success':'badge-danger'}">${r.diff_cash !== null ? fmtFCFA(r.diff_cash) : '-'}</span></td>
+                <td><small>OM: ${fmtFCFA(r.declared_om)}<br>MoMo: ${fmtFCFA(r.declared_momo)}<br>Carte: ${fmtFCFA(r.declared_card)}<br>TP: ${fmtFCFA(r.declared_insurance)}</small></td>
+                <td>${r.comments || '-'}</td>
+              </tr>
+            `).join('') || '<tr><td colspan="9">Aucune session de caisse.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function loadPurchasesFinanceView() {
+      const rows = await api('/api/receive/history');
+      const bySup = {};
+      rows.forEach(r => { bySup[r.supplier_name] = (bySup[r.supplier_name] || 0) + (r.total_amount || 0); });
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Achats Fournisseurs (Bons de réception)</span>
+            <a class="btn btn-secondary btn-sm" href="/api/finance/export?kind=purchases">📥 Export Excel/CSV</a>
+          </div>
+          <div style="display:flex; gap:0.75rem; flex-wrap:wrap; margin-bottom:1rem;">
+            ${Object.entries(bySup).map(([sup, amt]) => `<span class="badge badge-info" style="font-size:0.85rem;">${sup} : <b>${fmtFCFA(amt)}</b></span>`).join('')}
+          </div>
+          <table>
+            <thead><tr><th>Date</th><th>Fournisseur</th><th>N° BL</th><th>N° Facture</th><th>Statut</th><th>Montant total</th></tr></thead>
+            <tbody>${rows.map(r => `
+              <tr>
+                <td>${r.ts_fr}</td>
+                <td><b>${r.supplier_name}</b></td>
+                <td><code>${r.bl_number}</code></td>
+                <td>${r.invoice_number || '-'}</td>
+                <td><span class="badge badge-success">${trStatus(r.status)}</span></td>
+                <td><b>${fmtFCFA(r.total_amount || 0)}</b></td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">Aucune réception enregistrée.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    async function loadExportsView() {
+      document.getElementById('main-content').innerHTML = `
+        <div class="card" style="max-width:780px;">
+          <div class="card-title">Exports Comptables & Cabinet (SYSCOHADA, TVA, Journaux)</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
+            <a class="btn btn-primary" href="/api/finance/export/syscohada">📘 Export Écritures SYSCOHADA (CSV/Excel)</a>
+            <a class="btn btn-secondary" href="/api/finance/export?kind=pnl&period=all">📊 Compte de Résultat (CSV/Excel)</a>
+            <a class="btn btn-secondary" href="/export">🧾 Journal des Ventes (CSV/Excel)</a>
+            <a class="btn btn-secondary" href="/api/finance/export?kind=purchases">🚚 Journal des Achats (CSV/Excel)</a>
+            <a class="btn btn-secondary" href="/api/finance/export?kind=expenses">💸 Journal des Charges (CSV/Excel)</a>
+            <a class="btn btn-secondary" href="/api/finance/export?kind=receivables">🏥 Créances Assurances (CSV/Excel)</a>
+          </div>
+        </div>
+      `;
+    }
+
     async function loadEmployeeWorkspace() {
+      if (CURRENT_USER.role === 'accountant') return loadAccountantDashboard();
       const ws = await api('/api/employee/workspace');
       document.getElementById('topbar-org-name').innerText = ws.pharmacy_name || 'Officine';
       const isOpen = !!ws.cash_session;
@@ -2010,9 +2135,55 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('receipt-modal').style.display = 'flex';
     }
 
+    let SALES_CACHE = [];
     async function loadSalesView() {
-      const rows = await api('/sales');
-      document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Journal des Ventes</div><table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r.receipt_no}</b></td><td>${fmtDateFR(r.ts)}</td><td>${r.cashier_name}</td><td>${r.method}</td><td>${fmtFCFA(r.total)}</td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Ticket</button></td></tr>`).join('')}</tbody></table></div>`;
+      SALES_CACHE = await api('/sales');
+      const cashiers = [...new Set(SALES_CACHE.map(r => r.cashier_name).filter(Boolean))].sort();
+      const methods = [...new Set(SALES_CACHE.map(r => r.method_label || r.method).filter(Boolean))].sort();
+      document.getElementById('main-content').innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Journal des Ventes</span>
+            <a class="btn btn-secondary btn-sm" href="/export">📥 Exporter CSV/Excel</a>
+          </div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1rem;">
+            <input type="date" id="sv-start" onchange="renderSalesTable()" style="width:auto;">
+            <input type="date" id="sv-end" onchange="renderSalesTable()" style="width:auto;">
+            <select id="sv-method" onchange="renderSalesTable()" style="width:auto;">
+              <option value="">Tous modes</option>
+              ${methods.map(m => `<option value="${m}">${m}</option>`).join('')}
+            </select>
+            <select id="sv-cashier" onchange="renderSalesTable()" style="width:auto;">
+              <option value="">Tous caissiers</option>
+              ${cashiers.map(c => `<option value="${c}">${c}</option>`).join('')}
+            </select>
+          </div>
+          <div id="sv-totals" style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.75rem;"></div>
+          <table><thead><tr><th>Ticket</th><th>Date</th><th>Caissier</th><th>Mode</th><th>Total</th><th>Action</th></tr></thead><tbody id="sv-tbody"></tbody></table>
+        </div>
+      `;
+      renderSalesTable();
+    }
+    function renderSalesTable() {
+      const s = document.getElementById('sv-start')?.value || '';
+      const e = document.getElementById('sv-end')?.value || '';
+      const m = document.getElementById('sv-method')?.value || '';
+      const csh = document.getElementById('sv-cashier')?.value || '';
+      const rows = SALES_CACHE.filter(r => {
+        const d = (r.ts || '').slice(0, 10);
+        const ml = r.method_label || r.method;
+        return (!s || d >= s) && (!e || d <= e) && (!m || ml === m) && (!csh || r.cashier_name === csh);
+      });
+      const byMode = {};
+      rows.forEach(r => { const ml = r.method_label || r.method; byMode[ml] = (byMode[ml] || 0) + (r.total || 0); });
+      const totBox = document.getElementById('sv-totals');
+      if (totBox) {
+        totBox.innerHTML = Object.entries(byMode).map(([k, v]) => `<span class="badge badge-info">${k} : <b>${fmtFCFA(v)}</b></span>`).join('');
+      }
+      const tb = document.getElementById('sv-tbody');
+      if (tb) {
+        tb.innerHTML = rows.map(r => `<tr><td><b>${r.receipt_no}</b></td><td>${fmtDateFR(r.ts)}</td><td>${r.cashier_name}</td><td>${r.method_label || r.method}</td><td><b>${fmtFCFA(r.total)}</b></td><td><button class="btn btn-secondary btn-sm" onclick="openReceipt(${r.id})">Ticket</button></td></tr>`).join('') || '<tr><td colspan="6">Aucune vente sur cette sélection.</td></tr>';
+      }
     }
 
     async function loadInventoryView(filterMode='') {
@@ -2420,9 +2591,10 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     async function loadInsurancesView() {
-      const ins = await api('/api/insurers');
-      const rec = await api('/api/insurers/receivables');
+      const [ins, rec] = await Promise.all([api('/api/insurers'), api('/api/insurers/receivables')]);
+      const isOwner = CURRENT_USER.role === 'owner';
       document.getElementById('main-content').innerHTML = `
+        ${isOwner ? `
         <div class="card" style="max-width:750px;">
           <div class="card-title">Nouvel Organisme Payeur (Assurance / Mutuelle)</div>
           <form onsubmit="addInsurer(event)" style="display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:0.5rem;">
@@ -2431,12 +2603,28 @@ HTML_PAGE = """<!DOCTYPE html>
             <input id="ins-tel" placeholder="Téléphone">
             <button type="submit" class="btn btn-primary">Ajouter</button>
           </form>
-        </div>
+        </div>` : ''}
         <div class="card">
-          <div class="card-title">Créances Assurances & Ancienneté</div>
+          <div class="card-title">
+            <span>Créances Assurances & Ancienneté</span>
+            <a class="btn btn-secondary btn-sm" href="/api/finance/export?kind=receivables">📥 Exporter CSV</a>
+          </div>
           <table>
-            <thead><tr><th>Date</th><th>Assureur</th><th>Ticket</th><th>Part Assureur</th><th>Ancienneté</th><th>Statut</th></tr></thead>
-            <tbody>${rec.map(r=>`<tr><td>${r.ts_fr}</td><td><b>${r.insurer_name}</b></td><td>${r.receipt_no}</td><td>${fmtFCFA(r.insurer_part)}</td><td>${r.bucket}</td><td>${r.insurer_paid?'<span class="badge badge-success">Réglée</span>':`<button class="btn btn-primary btn-sm" onclick="markInsPaid(${r.id})">Marquer payée</button>`}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center;">Aucune créance en cours.</td></tr>'}</tbody>
+            <thead><tr><th>Date</th><th>Assureur</th><th>Ticket</th><th>Part Assureur</th><th>Ancienneté</th><th>Statut</th><th>Action</th></tr></thead>
+            <tbody>${rec.map(r=>`
+              <tr>
+                <td>${r.ts_fr}</td>
+                <td><b>${r.insurer_name}</b></td>
+                <td>${r.receipt_no}</td>
+                <td><b>${fmtFCFA(r.insurer_part)}</b></td>
+                <td>${r.bucket} (${r.age_days} j)</td>
+                <td><span class="badge ${r.insurer_paid?'badge-success':(r.insurer_billed?'badge-info':'badge-warning')}">${r.status_label || (r.insurer_paid?'Payée':'À facturer')}</span>${r.insurer_paid_ref ? `<br><small>Réf: ${r.insurer_paid_ref}</small>` : ''}</td>
+                <td style="display:flex; gap:0.35rem;">
+                  ${!r.insurer_billed && !r.insurer_paid ? `<button class="btn btn-secondary btn-sm" onclick="markInsBilled(${r.id})">Facturer</button>` : ''}
+                  ${!r.insurer_paid ? `<button class="btn btn-primary btn-sm" onclick="openPayInsModal(${r.id})">Marquer payée</button>` : '✓'}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="7" style="text-align:center;">Aucune créance en cours.</td></tr>'}</tbody>
           </table>
         </div>
       `;
@@ -2446,8 +2634,29 @@ HTML_PAGE = """<!DOCTYPE html>
       await api('/api/insurers/create', 'POST', { name: document.getElementById('ins-name').value, default_coverage_pct: parseInt(document.getElementById('ins-pct').value), phone: document.getElementById('ins-tel').value });
       loadInsurancesView();
     }
-    async function markInsPaid(saleId) {
-      await api('/api/insurers/mark_paid', 'POST', { sale_id: saleId });
+    async function markInsBilled(saleId) {
+      await api('/api/insurers/mark_billed', 'POST', { sale_id: saleId });
+      showToast('Créance marquée facturée.', 'success');
+      loadInsurancesView();
+    }
+    function openPayInsModal(saleId) {
+      showModalHtml('Enregistrer le règlement assurance', `
+        <form onsubmit="submitPayIns(event, ${saleId})" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <div><label>Référence virement / chèque</label><input id="ip-ref" placeholder="VIR-2026-..." required></div>
+          <div><label>Date de paiement</label><input type="date" id="ip-date" value="${new Date().toISOString().slice(0,10)}" required></div>
+          <button type="submit" class="btn btn-primary">Valider le règlement</button>
+        </form>
+      `);
+    }
+    async function submitPayIns(e, saleId) {
+      e.preventDefault();
+      await api('/api/insurers/mark_paid', 'POST', {
+        sale_id: saleId,
+        paid_ref: document.getElementById('ip-ref').value.trim(),
+        paid_date: document.getElementById('ip-date').value
+      });
+      document.getElementById('info-modal').style.display = 'none';
+      showToast('Créance marquée payée.', 'success');
       loadInsurancesView();
     }
 
@@ -2456,20 +2665,33 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('main-content').innerHTML = `<div class="card"><div class="card-title">Patients & Ordonnances</div><table><thead><tr><th>Patient</th><th>Médecin</th><th>Médicament</th><th>Posologie</th><th>Renouvellements</th><th>Statut</th></tr></thead><tbody>${prescs.map(p=>`<tr><td><b>${p.customer_name}</b></td><td>${p.doctor}</td><td>${p.drug_name}</td><td>${p.posology}</td><td>${p.refills_left}</td><td><span class="badge badge-info">${trStatus(p.status)}</span></td></tr>`).join('')}</tbody></table></div>`;
     }
 
-    async function loadFinanceView(period='month') {
-      const f = await api('/api/finance/pnl?period=' + period);
+    let EXPENSES_CACHE = [];
+    async function loadFinanceView(period='month', start='', end='') {
+      const qs = period === 'custom' && start && end ? `period=custom&start=${start}&end=${end}` : `period=${period}`;
+      const [f, exps] = await Promise.all([api('/api/finance/pnl?' + qs), api('/api/expenses')]);
+      EXPENSES_CACHE = exps || [];
       const warn = f.incomplete_cost_data ? `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:0.75rem 1rem; border-radius:8px; margin-bottom:1rem; font-size:0.85rem;">⚠️ <b>Données incomplètes</b> : ${f.missing_cost_lines_count} ligne(s) vendue(s) n'ont pas de coût d'achat renseigné.</div>` : '';
+      const periodLabel = period === 'all' ? `depuis le ${fmtDateFR(f.start_date)} jusqu'au ${fmtDateFR(f.end_date)}` : `du ${fmtDateFR(f.start_date)} au ${fmtDateFR(f.end_date)}`;
       document.getElementById('main-content').innerHTML = `
         <div class="card">
           <div class="card-title">
-            <span>Finances & Compte de Résultat (${fmtDateFR(f.start_date)} au ${fmtDateFR(f.end_date)})</span>
-            <select onchange="loadFinanceView(this.value)" style="width:auto;">
-              <option value="today" ${period==='today'?'selected':''}>Aujourd'hui</option>
-              <option value="7d" ${period==='7d'?'selected':''}>7 derniers jours</option>
-              <option value="month" ${period==='month'?'selected':''}>Ce mois</option>
-              <option value="prev_month" ${period==='prev_month'?'selected':''}>Mois précédent</option>
-              <option value="all" ${period==='all'?'selected':''}>Tout l'historique</option>
-            </select>
+            <span>Finances & Compte de Résultat (${periodLabel})</span>
+            <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
+              <select id="fin-period" onchange="onFinPeriodChange(this.value)" style="width:auto;">
+                <option value="today" ${period==='today'?'selected':''}>Aujourd'hui</option>
+                <option value="7d" ${period==='7d'?'selected':''}>7 derniers jours</option>
+                <option value="month" ${period==='month'?'selected':''}>Ce mois</option>
+                <option value="prev_month" ${period==='prev_month'?'selected':''}>Mois précédent</option>
+                <option value="all" ${period==='all'?'selected':''}>Tout l'historique</option>
+                <option value="custom" ${period==='custom'?'selected':''}>Période personnalisée</option>
+              </select>
+              <input type="date" id="fin-start" value="${start || f.start_date}" style="width:auto; display:${period==='custom'?'inline-block':'none'};">
+              <input type="date" id="fin-end" value="${end || f.end_date}" style="width:auto; display:${period==='custom'?'inline-block':'none'};">
+              <button class="btn btn-secondary btn-sm" id="fin-apply" style="display:${period==='custom'?'inline-flex':'none'};" onclick="loadFinanceView('custom', document.getElementById('fin-start').value, document.getElementById('fin-end').value)">Appliquer</button>
+              <button class="btn btn-secondary btn-sm" onclick="window.print()">🖨️ PDF</button>
+              <a class="btn btn-secondary btn-sm" href="/api/finance/export?kind=pnl&${qs}">📥 Excel/CSV</a>
+              <a class="btn btn-secondary btn-sm" href="/api/finance/export/syscohada">📘 SYSCOHADA</a>
+            </div>
           </div>
           ${warn}
           <div class="kpi-grid">
@@ -2479,27 +2701,86 @@ HTML_PAGE = """<!DOCTYPE html>
             <div class="kpi-card dng"><div class="kpi-label">Résultat net</div><div class="kpi-val">${fmtFCFA(f.net_profit)}</div><div class="kpi-sub">Valeur stock achat : ${fmtFCFA(f.inventory_valuation)}</div></div>
           </div>
         </div>
-        <div class="card" style="max-width:750px;">
-          <div class="card-title">Saisir une Charge d'Exploitation</div>
-          <form onsubmit="submitExpense(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem;">
+        <div class="card">
+          <div class="card-title">
+            <span>Charges d'Exploitation</span>
+            <a class="btn btn-secondary btn-sm" href="/api/finance/export?kind=expenses">📥 Export Charges CSV</a>
+          </div>
+          <form onsubmit="submitExpense(event)" style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem; margin-bottom:1rem;">
             <select id="exp-cat">
-              <option value="loyer">Loyer</option>
-              <option value="salaires">Salaires</option>
-              <option value="eneo">Électricité / ENEO</option>
-              <option value="carburant">Carburant groupe</option>
-              <option value="gardiennage">Gardiennage</option>
-              <option value="internet">Internet</option>
-              <option value="logiciel">Abonnement logiciel</option>
-              <option value="impots">Impôts & taxes</option>
-              <option value="autres">Autres charges</option>
+              <option value="Loyer">Loyer</option>
+              <option value="Salaires">Salaires</option>
+              <option value="ENEO / Électricité">Électricité / ENEO</option>
+              <option value="Groupe électrogène">Carburant groupe</option>
+              <option value="Gardiennage">Gardiennage</option>
+              <option value="Internet">Internet</option>
+              <option value="Logiciel">Abonnement logiciel</option>
+              <option value="Impôts & taxes">Impôts & taxes</option>
+              <option value="Autres">Autres charges</option>
             </select>
             <select id="exp-freq"><option value="ponctuelle">Ponctuelle</option><option value="mensuelle">Mensuelle</option></select>
             <input type="number" id="exp-amt" placeholder="Montant FCFA" min="1" required>
             <input id="exp-desc" placeholder="Libellé" required>
             <button type="submit" class="btn btn-primary">Enregistrer</button>
           </form>
+          <table>
+            <thead><tr><th>Date</th><th>Catégorie</th><th>Libellé</th><th>Fréquence</th><th>Montant</th><th>Actions</th></tr></thead>
+            <tbody>${EXPENSES_CACHE.map(e => `
+              <tr>
+                <td>${e.date_fr || fmtDateFR(e.ts)}</td>
+                <td><b>${e.category}</b></td>
+                <td>${e.description || '-'}</td>
+                <td>${e.frequency || 'ponctuelle'}</td>
+                <td><b>${fmtFCFA(e.amount)}</b></td>
+                <td style="display:flex; gap:0.35rem;">
+                  <button class="btn btn-secondary btn-sm" onclick="editExpenseModal(${e.id})">Modifier</button>
+                  <button class="btn btn-danger btn-sm" onclick="deleteExpense(${e.id})">Supprimer</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="6">Aucune charge enregistrée.</td></tr>'}</tbody>
+          </table>
         </div>
       `;
+    }
+    function onFinPeriodChange(val) {
+      if (val === 'custom') {
+        document.getElementById('fin-start').style.display = 'inline-block';
+        document.getElementById('fin-end').style.display = 'inline-block';
+        document.getElementById('fin-apply').style.display = 'inline-flex';
+      } else {
+        loadFinanceView(val);
+      }
+    }
+    function editExpenseModal(id) {
+      const e = EXPENSES_CACHE.find(x => x.id === id);
+      if (!e) return;
+      showModalHtml('Modifier la charge', `
+        <form onsubmit="saveEditExpense(event, ${id})" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <div><label>Catégorie</label><input id="ee-cat" value="${(e.category||'').replace(/"/g,'&quot;')}" required></div>
+          <div><label>Libellé</label><input id="ee-desc" value="${(e.description||'').replace(/"/g,'&quot;')}" required></div>
+          <div><label>Fréquence</label><select id="ee-freq"><option value="ponctuelle" ${e.frequency==='ponctuelle'?'selected':''}>Ponctuelle</option><option value="mensuelle" ${e.frequency==='mensuelle'?'selected':''}>Mensuelle</option></select></div>
+          <div><label>Montant (FCFA)</label><input type="number" id="ee-amt" value="${e.amount}" min="1" required></div>
+          <button type="submit" class="btn btn-primary">Enregistrer</button>
+        </form>
+      `);
+    }
+    async function saveEditExpense(ev, id) {
+      ev.preventDefault();
+      await api('/api/expenses/update', 'POST', {
+        expense_id: id,
+        category: document.getElementById('ee-cat').value.trim(),
+        description: document.getElementById('ee-desc').value.trim(),
+        frequency: document.getElementById('ee-freq').value,
+        amount: parseInt(document.getElementById('ee-amt').value)
+      });
+      document.getElementById('info-modal').style.display = 'none';
+      showToast('Charge modifiée.', 'success');
+      loadFinanceView('month');
+    }
+    async function deleteExpense(id) {
+      await api('/api/expenses/delete', 'POST', { expense_id: id });
+      showToast('Charge supprimée.', 'success');
+      loadFinanceView('month');
     }
     async function submitExpense(e) {
       e.preventDefault();
@@ -2890,14 +3171,30 @@ def make_handler(c):
                     return self._send(200, {"role_id": pharmacy_ops.create_custom_role(c, u, body["name"], body["permissions"])})
                 if method == "GET" and path == "/owner/stats":
                     return self._send(200, pharmacy_ops.owner_dashboard_stats(c, u))
+                if method == "GET" and path == "/api/finance/dashboard":
+                    return self._send(200, pharmacy_ops.get_accountant_dashboard(c, u))
+                if method == "GET" and path == "/api/cash_closings":
+                    return self._send(200, pharmacy_ops.list_cash_closings_readonly(c, u))
                 if method == "GET" and path == "/api/finance/pnl":
                     return self._send(200, pharmacy_ops.get_finance_pnl(
                         c, u, qs.get("period", ["all"])[0], qs.get("start", [None])[0], qs.get("end", [None])[0]
                     ))
+                if method == "GET" and path == "/api/finance/export/syscohada":
+                    return self._send(200, pharmacy_ops.export_syscohada_csv(c, u, qs.get("start", [None])[0], qs.get("end", [None])[0]), "text/csv; charset=utf-8")
+                if method == "GET" and path == "/api/finance/export":
+                    return self._send(200, pharmacy_ops.export_finance_table_csv(
+                        c, u, qs.get("kind", ["pnl"])[0], qs.get("period", ["all"])[0], qs.get("start", [None])[0], qs.get("end", [None])[0]
+                    ), "text/csv; charset=utf-8")
                 if method == "POST" and path == "/api/expenses/create":
                     return self._send(200, {"expense_id": pharmacy_ops.record_expense(
                         c, u, int(body["amount"]), body.get("category", "autres"), body.get("description", ""), body.get("frequency", "ponctuelle")
                     )})
+                if method == "POST" and path == "/api/expenses/update":
+                    return self._send(200, pharmacy_ops.update_expense(
+                        c, u, int(body["expense_id"]), int(body["amount"]), body.get("category", "autres"), body.get("description", ""), body.get("frequency", "ponctuelle")
+                    ))
+                if method == "POST" and path == "/api/expenses/delete":
+                    return self._send(200, pharmacy_ops.delete_expense(c, u, int(body["expense_id"])))
                 if method == "GET" and path == "/api/expenses":
                     return self._send(200, pharmacy_ops.list_expenses(c, u))
                 if method == "GET" and path == "/api/audit":
@@ -2914,8 +3211,10 @@ def make_handler(c):
                     return self._send(200, {"insurer_id": pharmacy_ops.create_insurer(c, u, body["name"], int(body.get("default_coverage_pct", 80)), body.get("phone", ""), body.get("email", ""))})
                 if method == "GET" and path == "/api/insurers/receivables":
                     return self._send(200, pharmacy_ops.list_insurance_receivables(c, u))
+                if method == "POST" and path == "/api/insurers/mark_billed":
+                    return self._send(200, pharmacy_ops.mark_insurance_billed(c, u, int(body["sale_id"])))
                 if method == "POST" and path == "/api/insurers/mark_paid":
-                    return self._send(200, pharmacy_ops.mark_insurance_paid(c, u, int(body["sale_id"])))
+                    return self._send(200, pharmacy_ops.mark_insurance_paid(c, u, int(body["sale_id"]), body.get("paid_ref", ""), body.get("paid_date", "")))
                 if method == "POST" and path == "/user/create":
                     pharmacy_ops.create_user(c, u, body["username"], body["password"], body["role"], full_name=body.get("full_name", ""), email=body.get("email", ""))
                     return self._send(200, {"status": "ok"})

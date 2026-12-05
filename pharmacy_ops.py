@@ -567,31 +567,38 @@ def receipt(c, u, sale_id, reprint=False):
             "lines": [dict(l) for l in lines]
         }
 
+METHOD_LABELS_FR = {
+    "cash": "Espèces", "orange_money": "Orange Money", "om": "Orange Money",
+    "mtn_momo": "MTN MoMo", "card": "Carte bancaire", "tiers_payant": "Tiers payant"
+}
+
 def sales_list(c, u):
-    need_pharmacy(c, u, "own_sales")
+    if u.get("role") not in ("owner", "branch_manager", "accountant", "auditor"):
+        need_pharmacy(c, u, "own_sales")
     ph = u["pharmacy_id"]
     with DB_LOCK:
         if u["role"] in ("owner", "branch_manager", "accountant", "auditor"):
             rows = c.execute("""
                 SELECT s.*, u.username as cashier_name
                 FROM sales s JOIN users u ON u.id=s.user_id
-                WHERE s.pharmacy_id=? ORDER BY s.id DESC LIMIT 100
+                WHERE s.pharmacy_id=? ORDER BY s.ts DESC, s.id DESC LIMIT 200
             """, (ph,)).fetchall()
         else:
             rows = c.execute("""
                 SELECT s.*, u.username as cashier_name
                 FROM sales s JOIN users u ON u.id=s.user_id
-                WHERE s.pharmacy_id=? AND s.user_id=? ORDER BY s.id DESC LIMIT 50
+                WHERE s.pharmacy_id=? AND s.user_id=? ORDER BY s.ts DESC, s.id DESC LIMIT 100
             """, (ph, u["id"])).fetchall()
         results = []
         for r in rows:
             d_str, t_str, full_ts = format_ts_details(r["ts"])
             item = dict(r)
             if u["role"] == "cashier":
-                item.pop("total_cost", None)  # Confidentialité des marges
+                item.pop("total_cost", None)
             item["date_str"] = d_str
             item["time_str"] = t_str
             item["full_ts"] = full_ts
+            item["method_label"] = "Tiers payant" if (r["insurer_part"] or 0) > 0 and r["method"] == "tiers_payant" else METHOD_LABELS_FR.get(r["method"], r["method"] or "-")
             results.append(item)
         return results
 
@@ -636,7 +643,39 @@ def record_expense(c, u, amount, category, description, frequency="ponctuelle"):
 def list_expenses(c, u):
     need_pharmacy(c, u, "finance_view")
     with DB_LOCK:
-        return [dict(r) for r in c.execute("SELECT * FROM expenses WHERE pharmacy_id=? ORDER BY id DESC LIMIT 100", (u["pharmacy_id"],)).fetchall()]
+        rows = c.execute("SELECT * FROM expenses WHERE pharmacy_id=? ORDER BY ts DESC, id DESC LIMIT 200", (u["pharmacy_id"],)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["date_fr"], _, d["ts_fr"] = format_ts_details(r["ts"])
+            out.append(d)
+        return out
+
+def update_expense(c, u, expense_id, amount, category, description, frequency="ponctuelle"):
+    need_pharmacy(c, u, "expenses")
+    if int(amount) <= 0:
+        raise Conflict("Montant invalide")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        old = c.execute("SELECT * FROM expenses WHERE id=? AND pharmacy_id=?", (expense_id, ph)).fetchone()
+        if not old:
+            raise Denied("Charge introuvable.")
+        c.execute("UPDATE expenses SET amount=?, category=?, description=?, frequency=? WHERE id=? AND pharmacy_id=?",
+                  (int(amount), category, description, frequency, expense_id, ph))
+    audit_pharmacy(c, u, "expense_update", {"expense_id": expense_id, "amount": amount, "category": category},
+                   prev_val=str(old["amount"]), new_val=str(amount))
+    return {"status": "ok"}
+
+def delete_expense(c, u, expense_id):
+    need_pharmacy(c, u, "expenses")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        old = c.execute("SELECT * FROM expenses WHERE id=? AND pharmacy_id=?", (expense_id, ph)).fetchone()
+        if not old:
+            raise Denied("Charge introuvable.")
+        c.execute("DELETE FROM expenses WHERE id=? AND pharmacy_id=?", (expense_id, ph))
+    audit_pharmacy(c, u, "expense_delete", {"expense_id": expense_id, "amount": old["amount"], "category": old["category"]})
+    return {"status": "ok"}
 
 def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
     """Compte de résultat réel basé sur le coût d'achat des lots, avec période, charges et ventilation TVA."""
@@ -660,7 +699,9 @@ def get_finance_pnl(c, u, period="all", start_date=None, end_date=None):
     elif period == "custom" and start_date and end_date:
         s_date, e_date = start_date[:10], end_date[:10]
     else:
-        s_date, e_date = "1970-01-01", "2999-12-31"
+        min_row = c.execute("SELECT MIN(substr(ts,1,10)) as min_d FROM sales WHERE pharmacy_id=?", (ph,)).fetchone()
+        s_date = (min_row["min_d"] if min_row and min_row["min_d"] else today.isoformat())
+        e_date = today.isoformat()
 
     with DB_LOCK:
         sales_rows = c.execute("""
@@ -933,11 +974,14 @@ AUDIT_ACTION_LABELS = {
     "inventory_count": "Comptage inventaire",
     "approval_review": "Décision d'approbation",
     "expense_create": "Saisie de charge",
+    "expense_update": "Modification d'une charge",
+    "expense_delete": "Suppression d'une charge",
     "lot_status_change": "Changement statut de lot",
     "lot_location_update": "Changement d'emplacement",
     "subscription_renew": "Renouvellement abonnement",
     "drug_upsert": "Création / Modification médicament",
     "insurer_create": "Création d'un organisme payeur",
+    "insurance_billed": "Facturation créance assurance",
     "insurance_paid": "Règlement créance assurance",
     "prescription_intake": "Saisie d'ordonnance",
     "prescription_validate": "Validation d'ordonnance",
@@ -1100,7 +1144,8 @@ def list_employee_logins(c, u):
 # --- PARAMÈTRES, ABONNEMENT SASPAY & SUPPORT CLIENT ---
 
 def get_pharmacy_settings(c, u):
-    need_pharmacy(c, u, "stock_view")
+    if not u or not u.get("pharmacy_id"):
+        raise Denied("Accès réservé aux membres de l'officine.")
     with DB_LOCK:
         p = c.execute("SELECT * FROM pharmacies WHERE id=?", (u["pharmacy_id"],)).fetchone()
         res = dict(p) if p else {}
@@ -1550,7 +1595,8 @@ def close_cash_register(c, u, counted_cash, comments="", billetage=None, declare
 
 def list_expiring_lots(c, u, days_filter="90"):
     """Module dédié aux péremptions (source unique). Masque les coûts financiers aux employés non autorisés."""
-    need_pharmacy(c, u, "stock_view")
+    if u.get("role") not in ("owner", "branch_manager", "accountant", "auditor"):
+        need_pharmacy(c, u, "stock_view")
     ph = u["pharmacy_id"]
     show_costs = u.get("role") in ("owner", "accountant", "auditor")
 
@@ -1674,7 +1720,8 @@ def receive_supplier_delivery(c, u, data):
     return {"receipt_id": gr_id, "status": req_status, "bl_number": bl_number, "supplier_name": supplier_name, "items_count": len(items), "created_at": now()}
 
 def list_goods_receipts(c, u):
-    need_pharmacy(c, u, "receive")
+    if u.get("role") not in ("owner", "branch_manager", "stock", "pharmacist", "accountant", "auditor"):
+        need_pharmacy(c, u, "receive")
     with DB_LOCK:
         rows = c.execute("""
             SELECT gr.*, u.username as receiver_name
@@ -2100,7 +2147,8 @@ def export_stock_valuation_csv(c, u):
     return out.getvalue()
 
 def list_insurers(c, u):
-    need_pharmacy(c, u, "stock_view")
+    if u.get("role") not in ("owner", "branch_manager", "pharmacist", "cashier", "accountant", "auditor"):
+        need_pharmacy(c, u, "stock_view")
     with DB_LOCK:
         return [dict(r) for r in c.execute("SELECT * FROM insurers WHERE pharmacy_id=? AND active=1 ORDER BY name", (u["pharmacy_id"],)).fetchall()]
 
@@ -2118,10 +2166,11 @@ def list_insurance_receivables(c, u):
     today = dt.datetime.now(TZ).date()
     with DB_LOCK:
         rows = c.execute("""
-            SELECT s.id, s.receipt_no, s.insurer_id, s.insurer_part, s.insurer_paid, s.ts, i.name as insurer_name
+            SELECT s.id, s.receipt_no, s.insurer_id, s.insurer_part, s.insurer_paid,
+                   s.insurer_billed, s.insurer_paid_ref, s.insurer_paid_date, s.ts, i.name as insurer_name
             FROM sales s JOIN insurers i ON i.id=s.insurer_id AND i.pharmacy_id=s.pharmacy_id
             WHERE s.pharmacy_id=? AND s.insurer_part > 0
-            ORDER BY s.id DESC
+            ORDER BY s.ts DESC, s.id DESC
         """, (ph,)).fetchall()
         results = []
         for r in rows:
@@ -2132,17 +2181,153 @@ def list_insurance_receivables(c, u):
                 age_days = 0
             d["age_days"] = age_days
             d["bucket"] = "0-30 j" if age_days <= 30 else ("31-60 j" if age_days <= 60 else ("61-90 j" if age_days <= 90 else "> 90 j"))
+            d["status_label"] = "Payée" if r["insurer_paid"] else ("Facturée" if r["insurer_billed"] else "À facturer")
             _, _, d["ts_fr"] = format_ts_details(r["ts"])
             results.append(d)
         return results
 
-def mark_insurance_paid(c, u, sale_id):
+def mark_insurance_billed(c, u, sale_id):
     need_pharmacy(c, u, "finance_view")
     ph = u["pharmacy_id"]
     with DB_LOCK:
-        c.execute("UPDATE sales SET insurer_paid=1 WHERE id=? AND pharmacy_id=?", (sale_id, ph))
-    audit_pharmacy(c, u, "insurance_paid", {"sale_id": sale_id})
+        c.execute("UPDATE sales SET insurer_billed=1 WHERE id=? AND pharmacy_id=?", (sale_id, ph))
+    audit_pharmacy(c, u, "insurance_billed", {"sale_id": sale_id})
     return {"status": "ok"}
+
+def mark_insurance_paid(c, u, sale_id, paid_ref="", paid_date=""):
+    need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    pdate = (paid_date or "").strip() or dt.datetime.now(TZ).date().isoformat()
+    with DB_LOCK:
+        c.execute("UPDATE sales SET insurer_paid=1, insurer_billed=1, insurer_paid_ref=?, insurer_paid_date=? WHERE id=? AND pharmacy_id=?",
+                  ((paid_ref or "").strip(), pdate, sale_id, ph))
+    audit_pharmacy(c, u, "insurance_paid", {"sale_id": sale_id, "ref": paid_ref, "date": pdate})
+    return {"status": "ok"}
+
+def list_cash_closings_readonly(c, u):
+    if u.get("role") not in ("owner", "branch_manager", "accountant", "auditor"):
+        need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    with DB_LOCK:
+        rows = c.execute("""
+            SELECT cs.*, u.username as cashier_name, u.full_name as cashier_full_name
+            FROM cash_sessions cs JOIN users u ON u.id=cs.user_id
+            WHERE cs.pharmacy_id=?
+            ORDER BY cs.id DESC LIMIT 60
+        """, (ph,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            _, _, d["opened_at_fr"] = format_ts_details(r["opened_at"] or "")
+            _, _, d["closed_at_fr"] = format_ts_details(r["closed_at"] or "") if r["closed_at"] else ("", "", "-")
+            out.append(d)
+        return out
+
+def get_accountant_dashboard(c, u):
+    need_pharmacy(c, u, "finance_view")
+    ph = u["pharmacy_id"]
+    pnl_m = get_finance_pnl(c, u, "month")
+    pnl_prev = get_finance_pnl(c, u, "prev_month")
+    today = dt.datetime.now(TZ).date()
+    m_prefix = today.strftime("%Y-%m")
+    with DB_LOCK:
+        recv_rows = list_insurance_receivables(c, u)
+        unpaid_recv = [r for r in recv_rows if not r.get("insurer_paid")]
+        recv_total = sum(r["insurer_part"] for r in unpaid_recv)
+        diff_month = c.execute("""
+            SELECT COALESCE(SUM(ABS(diff_cash)),0) as abs_diff, COUNT(*) as cnt
+            FROM cash_closings WHERE pharmacy_id=? AND diff_cash != 0 AND date_str LIKE ?
+        """, (ph, m_prefix + "%")).fetchone()
+    return {
+        "month_revenue": pnl_m["total_revenue"],
+        "prev_month_revenue": pnl_prev["total_revenue"],
+        "gross_margin_pct": pnl_m["gross_margin_pct"],
+        "vat_collected": pnl_m["vat_collected"],
+        "exempt_revenue": pnl_m["exempt_revenue"],
+        "taxable_revenue": pnl_m["taxable_revenue"],
+        "month_expenses": pnl_m["operating_expenses"],
+        "month_net_profit": pnl_m["net_profit"],
+        "receivables_total": recv_total,
+        "receivables_count": len(unpaid_recv),
+        "cash_discrepancies_abs": diff_month["abs_diff"] if diff_month else 0,
+        "cash_discrepancies_count": diff_month["cnt"] if diff_month else 0,
+        "inventory_valuation": pnl_m["inventory_valuation"]
+    }
+
+def export_syscohada_csv(c, u, start_date=None, end_date=None):
+    """Export comptable compatible SYSCOHADA (Date;Journal;Compte;Libellé;Débit;Crédit)."""
+    if u.get("role") not in ("owner", "accountant", "auditor"):
+        need_pharmacy(c, u, "exports")
+    ph = u["pharmacy_id"]
+    out = io.StringIO()
+    w = csv.writer(out, delimiter=";")
+    w.writerow(["Date", "Journal", "Compte", "Libelle", "Debit", "Credit"])
+    with DB_LOCK:
+        sales = c.execute("SELECT receipt_no, total, vat_amount, method, insurer_part, patient_part, ts FROM sales WHERE pharmacy_id=? ORDER BY ts ASC", (ph,)).fetchall()
+        for s in sales:
+            d = (s["ts"] or "")[:10]
+            if start_date and d < start_date: continue
+            if end_date and d > end_date: continue
+            tot = int(s["total"] or 0)
+            vat = int(s["vat_amount"] or 0)
+            ht = tot - vat
+            ins_p = int(s["insurer_part"] or 0)
+            pat_p = tot - ins_p
+            if pat_p > 0:
+                acct_pat = "571100" if s["method"] == "cash" else "521100"
+                w.writerow([d, "VT", acct_pat, f"Vente {s['receipt_no']} (Part patient)", pat_p, 0])
+            if ins_p > 0:
+                w.writerow([d, "VT", "411100", f"Créance tiers payant {s['receipt_no']}", ins_p, 0])
+            w.writerow([d, "VT", "701100", f"Ventes marchandises {s['receipt_no']}", 0, ht])
+            if vat > 0:
+                w.writerow([d, "VT", "443100", f"TVA collectée {s['receipt_no']}", 0, vat])
+
+        recs = c.execute("SELECT supplier_name, bl_number, total_amount, created_at FROM goods_receipts WHERE pharmacy_id=? AND status='accepted'", (ph,)).fetchall()
+        for r in recs:
+            d = (r["created_at"] or "")[:10]
+            amt = int(r["total_amount"] or 0)
+            if amt > 0:
+                w.writerow([d, "AC", "601100", f"Achat {r['supplier_name']} BL {r['bl_number']}", amt, 0])
+                w.writerow([d, "AC", "401100", f"Fournisseur {r['supplier_name']} BL {r['bl_number']}", 0, amt])
+
+        exps = c.execute("SELECT category, description, amount, ts FROM expenses WHERE pharmacy_id=?", (ph,)).fetchall()
+        for e in exps:
+            d = (e["ts"] or "")[:10]
+            amt = int(e["amount"] or 0)
+            w.writerow([d, "CA", "620000", f"Charge {e['category']} - {e['description']}", amt, 0])
+            w.writerow([d, "CA", "571100", f"Règlement charge {e['category']}", 0, amt])
+    return out.getvalue()
+
+def export_finance_table_csv(c, u, kind="pnl", period="all", start_date=None, end_date=None):
+    if u.get("role") not in ("owner", "accountant", "auditor"):
+        need_pharmacy(c, u, "exports")
+    out = io.StringIO()
+    w = csv.writer(out, delimiter=";")
+    if kind == "pnl":
+        p = get_finance_pnl(c, u, period, start_date, end_date)
+        w.writerow(["Rubrique", "Montant (FCFA)"])
+        w.writerow(["Période", f"{p['start_date']} au {p['end_date']}"])
+        w.writerow(["Chiffre d'affaires total", p["total_revenue"]])
+        w.writerow(["CA exonéré", p["exempt_revenue"]])
+        w.writerow(["CA taxable", p["taxable_revenue"]])
+        w.writerow(["TVA collectée", p["vat_collected"]])
+        w.writerow(["Coût d'achat des ventes (COGS)", p["cogs"]])
+        w.writerow(["Marge brute", p["gross_profit"]])
+        w.writerow(["Charges d'exploitation", p["operating_expenses"]])
+        w.writerow(["Résultat net", p["net_profit"]])
+    elif kind == "expenses":
+        w.writerow(["Date", "Catégorie", "Description", "Fréquence", "Montant (FCFA)"])
+        for e in list_expenses(c, u):
+            w.writerow([e["date_fr"], e["category"], e["description"], e["frequency"], e["amount"]])
+    elif kind == "purchases":
+        w.writerow(["Date", "Fournisseur", "N° BL", "N° Facture", "Statut", "Montant (FCFA)"])
+        for g in list_goods_receipts(c, u):
+            w.writerow([g["ts_fr"], g["supplier_name"], g["bl_number"], g.get("invoice_number", ""), g["status"], g.get("total_amount", 0)])
+    elif kind == "receivables":
+        w.writerow(["Date", "Ticket", "Organisme", "Ancienneté (j)", "Statut", "Réf paiement", "Montant (FCFA)"])
+        for r in list_insurance_receivables(c, u):
+            w.writerow([r["ts_fr"], r["receipt_no"], r["insurer_name"], r["age_days"], r["status_label"], r.get("insurer_paid_ref", ""), r["insurer_part"]])
+    return out.getvalue()
 
 def update_user_details(c, u, user_id, data):
     need_pharmacy(c, u, "pharmacy_all")

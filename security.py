@@ -55,7 +55,7 @@ PHARMACY_PERMS = {
         "tasks", "requests", "notifs", "block"
     },
     "accountant": {
-        "finance_view", "expenses", "cash_count", "exports", "suppliers_view", "reports", "notifs"
+        "finance_view", "expenses", "exports", "suppliers_view", "reports", "notifs"
     },
     "auditor": {
         "audit_view", "finance_view", "stock_view", "reports", "exports", "notifs"
