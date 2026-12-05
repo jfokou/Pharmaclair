@@ -2789,7 +2789,7 @@ def make_handler(c):
                 if method == "GET" and path == "/api/platform/support":
                     return self._send(200, platform_saas.list_support_tickets(c, u))
                 if method == "POST" and path == "/api/platform/seed_demo":
-                    security.need_platform(c, u, "platform_admin")
+                    security.need_platform(u, "platform_admin")
                     seed_enterprise.seed_demo_catalog(c)
                     ph_a = c.execute("SELECT id FROM pharmacies WHERE id=1").fetchone()
                     ph_id = ph_a["id"] if ph_a else 1
