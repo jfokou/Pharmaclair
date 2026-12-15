@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v12';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v13';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -512,6 +512,8 @@ HTML_PAGE = """<!DOCTYPE html>
       try { localStorage.removeItem('token'); } catch (e) {}
       try {
         CURRENT_USER = await api('/me');
+        const btnOut = document.getElementById('btn-logout');
+        if (btnOut) btnOut.style.display = 'inline-flex';
         const dispName = CURRENT_USER.full_name || CURRENT_USER.username;
         document.getElementById('topbar-user').innerText = `${dispName} — ${trRole(CURRENT_USER.role)}`;
         if (['superadmin', 'sales_rep', 'support'].includes(CURRENT_USER.role)) {
@@ -529,6 +531,8 @@ HTML_PAGE = """<!DOCTYPE html>
       document.getElementById('brand-env-title').innerText = 'PharmaClair Admin';
       document.getElementById('topbar-org-name').innerText = 'Platform management';
       document.getElementById('btn-mobile-switch').style.display = 'none';
+      const btnOut = document.getElementById('btn-logout');
+      if (btnOut) btnOut.style.display = 'inline-flex';
 
       const nav = document.getElementById('sidebar-nav');
       nav.innerHTML = `
