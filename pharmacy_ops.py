@@ -1059,6 +1059,7 @@ AUDIT_ACTION_LABELS = {
     "lot_location_update": "Changement d'emplacement",
     "subscription_renew": "Renouvellement abonnement",
     "drug_upsert": "Création / Modification médicament",
+    "stock_import": "Import initial du stock (Excel/CSV)",
     "insurer_create": "Création d'un organisme payeur",
     "insurance_billed": "Facturation créance assurance",
     "insurance_paid": "Règlement créance assurance",
@@ -2803,5 +2804,435 @@ def update_supplier_return_credit(c, u, return_id, status, credit_note_ref=""):
                   (status, (credit_note_ref or "").strip(), return_id, ph))
     audit_pharmacy(c, u, "supplier_return_credit", {"return_id": return_id, "status": status})
     return {"status": "ok"}
+
+# --- IMPORT EXCEL / CSV DU STOCK INITIAL (PHASE 1) ---
+
+IMPORT_TEMPLATE_HEADERS = [
+    "Code produit", "Nom du produit", "Forme", "Conditionnement", "Catégorie",
+    "Ordonnance obligatoire", "Prix d'achat (FCFA)", "Prix de vente (FCFA)", "TVA",
+    "Fournisseur", "N° de lot", "Date d'expiration", "Quantité en stock", "Seuil d'alerte"
+]
+
+def _norm_import_hdr(h):
+    import unicodedata, re
+    s = unicodedata.normalize("NFD", str(h or "").strip())
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+    return s
+
+_IMPORT_HEADER_MAP = {
+    "code produit": "ref", "code": "ref", "ref": "ref", "reference": "ref",
+    "nom du produit": "name", "nom": "name", "produit": "name", "medicament": "name",
+    "forme": "form",
+    "conditionnement": "pack",
+    "categorie": "category",
+    "ordonnance obligatoire": "prescription_regime", "ordonnance": "prescription_regime",
+    "prix d achat fcfa": "purchase_price", "prix d achat": "purchase_price", "prix achat": "purchase_price", "pa": "purchase_price",
+    "prix de vente fcfa": "price", "prix de vente": "price", "prix vente": "price", "pv": "price",
+    "tva": "vat_regime",
+    "fournisseur": "supplier",
+    "n de lot": "lot_no", "no de lot": "lot_no", "numero de lot": "lot_no", "lot": "lot_no", "n lot": "lot_no",
+    "date d expiration": "expiry", "date expiration": "expiry", "expiration": "expiry", "peremption": "expiry", "date de peremption": "expiry",
+    "quantite en stock": "qty", "quantite": "qty", "stock": "qty", "qte": "qty",
+    "seuil d alerte": "min_stock", "seuil alerte": "min_stock", "seuil": "min_stock", "seuil min": "min_stock",
+}
+
+def _parse_fcfa_num(val):
+    import re
+    if val is None or str(val).strip() == "":
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return int(round(val))
+    s = str(val).strip().replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
+    s = re.sub(r"(?i)fcfa|f$", "", s).strip()
+    if not s:
+        return None
+    if re.match(r"^\d+(\.\d{3})+$", s):
+        s = s.replace(".", "")
+    elif re.match(r"^\d+(,\d{3})+$", s):
+        s = s.replace(",", "")
+    else:
+        s = s.replace(",", ".")
+    return int(round(float(s)))
+
+def _parse_import_expiry(val):
+    import re, xlsx_utils
+    if isinstance(val, dt.datetime):
+        d = val.date()
+        return d.isoformat(), d.strftime("%d/%m/%Y")
+    if isinstance(val, dt.date):
+        return val.isoformat(), val.strftime("%d/%m/%Y")
+    s = str(val or "").strip()
+    if not s:
+        raise ValueError("Date d'expiration vide")
+    if re.match(r"^\d+(\.\d+)?$", s):
+        num = float(s)
+        if 20000 <= num <= 80000:
+            d = xlsx_utils.excel_serial_to_date(num)
+            return d.isoformat(), d.strftime("%d/%m/%Y")
+    m_dmy = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", s)
+    if m_dmy:
+        day, mon, yr = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        d = dt.date(yr, mon, day)
+        return d.isoformat(), d.strftime("%d/%m/%Y")
+    m_ymd = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s[:10])
+    if m_ymd:
+        yr, mon, day = int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3))
+        d = dt.date(yr, mon, day)
+        return d.isoformat(), d.strftime("%d/%m/%Y")
+    if re.match(r"^\d{1,2}/\d{2,4}$", s) or re.match(r"^\d{4}-\d{2}$", s):
+        d = parse_expiry(s)
+        return d.isoformat(), d.strftime("%d/%m/%Y")
+    raise ValueError(f"Date d'expiration illisible (« {s} »)")
+
+def _parse_ordonnance(val):
+    s = _norm_import_hdr(val)
+    if s in ("oui", "o", "1", "true", "yes", "y", "prescription"):
+        return "prescription"
+    if s in ("non", "n", "0", "false", "no", "free"):
+        return "free"
+    raise ValueError("Ordonnance obligatoire vide ou invalide (attendu : Oui/Non)")
+
+def generate_import_template_xlsx(c, u):
+    need_pharmacy(c, u, "receive")
+    import xlsx_utils
+    sample = [
+        "PARA-500", "Paracétamol 500mg", "Comprimé", "Boîte de 16", "Médicament",
+        "Non", 650, 1000, "Exonéré", "Laborex Cameroun", "LT-EX-01", dt.date(2027, 12, 31), 40, 5
+    ]
+    return xlsx_utils.write_xlsx_bytes(IMPORT_TEMPLATE_HEADERS, [sample])
+
+def preview_stock_import(c, u, filename, raw_bytes):
+    need_pharmacy(c, u, "receive")
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise Conflict("Le fichier dépasse la taille maximale de 5 Mo.")
+    import xlsx_utils
+    fn_low = (filename or "").lower()
+    if fn_low.endswith(".csv"):
+        headers, data_rows = xlsx_utils.read_csv_bytes(raw_bytes)
+    else:
+        headers, data_rows = xlsx_utils.read_xlsx_bytes(raw_bytes)
+    if not headers:
+        raise Conflict("Fichier vide ou en-têtes introuvables.")
+
+    col_map = {}
+    unknown_cols = []
+    for idx, h in enumerate(headers):
+        norm = _norm_import_hdr(h)
+        if norm in _IMPORT_HEADER_MAP:
+            col_map[idx] = _IMPORT_HEADER_MAP[norm]
+        elif h.strip():
+            unknown_cols.append(h.strip())
+
+    ph = u["pharmacy_id"]
+    today_iso = dt.datetime.now(TZ).date().isoformat()
+    with DB_LOCK:
+        existing_drugs = c.execute(
+            "SELECT id, ref, name, form, price FROM drugs WHERE pharmacy_id=?",
+            (ph,)
+        ).fetchall()
+        existing_lots = c.execute(
+            "SELECT drug_id, lot_no FROM lots WHERE pharmacy_id=?",
+            (ph,)
+        ).fetchall()
+
+    by_ref = {}
+    by_name_form = {}
+    for d in existing_drugs:
+        if (d["ref"] or "").strip():
+            by_ref[(d["ref"] or "").strip().lower()] = dict(d)
+        by_name_form[((d["name"] or "").strip().lower(), (d["form"] or "").strip().lower())] = dict(d)
+    lot_set = {(l["drug_id"], (l["lot_no"] or "").strip().lower()) for l in existing_lots}
+
+    preview_rows = []
+    ready_cnt, warn_cnt, err_cnt = 0, 0, 0
+    seen_in_file = set()
+
+    for r_idx, raw_r in enumerate(data_rows, start=2):
+        rec = {}
+        for ci, field in col_map.items():
+            rec[field] = raw_r[ci] if ci < len(raw_r) else ""
+
+        errors = []
+        warnings = []
+
+        name = str(rec.get("name") or "").strip()
+        if not name:
+            errors.append("nom du produit vide")
+
+        price = None
+        try:
+            price = _parse_fcfa_num(rec.get("price"))
+            if price is None or price <= 0:
+                errors.append("prix de vente vide ou ≤ 0")
+        except Exception:
+            errors.append(f"prix de vente invalide (« {rec.get('price')} »)")
+
+        qty = None
+        try:
+            qty = _parse_fcfa_num(rec.get("qty"))
+            if qty is None or qty < 0:
+                errors.append("quantité en stock vide ou négative")
+        except Exception:
+            errors.append(f"quantité invalide (« {rec.get('qty')} »)")
+
+        lot_no = str(rec.get("lot_no") or "").strip()
+        if not lot_no:
+            errors.append("N° de lot vide")
+
+        exp_iso, exp_fr = "", ""
+        try:
+            exp_iso, exp_fr = _parse_import_expiry(rec.get("expiry"))
+        except Exception as ex:
+            errors.append(str(ex))
+
+        rx_regime = "free"
+        try:
+            rx_regime = _parse_ordonnance(rec.get("prescription_regime"))
+        except Exception as ex:
+            errors.append(str(ex))
+
+        purchase_price = 0
+        try:
+            pp = _parse_fcfa_num(rec.get("purchase_price"))
+            if pp is not None:
+                if pp < 0:
+                    errors.append("prix d'achat négatif")
+                else:
+                    purchase_price = pp
+        except Exception:
+            errors.append(f"prix d'achat invalide (« {rec.get('purchase_price')} »)")
+
+        min_stock = 5
+        try:
+            ms = _parse_fcfa_num(rec.get("min_stock"))
+            if ms is not None and ms >= 0:
+                min_stock = ms
+        except Exception:
+            pass
+
+        ref = str(rec.get("ref") or "").strip()
+        form = str(rec.get("form") or "").strip()
+        pack = str(rec.get("pack") or "").strip()
+        cat_raw = _norm_import_hdr(rec.get("category") or "")
+        category = "Parapharmacie" if "para" in cat_raw else "Médicament"
+
+        vat_raw = _norm_import_hdr(rec.get("vat_regime") or "")
+        if "19" in vat_raw or "tax" in vat_raw:
+            vat_regime = "taxable"
+        elif "exo" in vat_raw or "0" in vat_raw:
+            vat_regime = "exempt"
+        else:
+            vat_regime = "taxable" if category == "Parapharmacie" else "exempt"
+
+        supplier = str(rec.get("supplier") or "").strip()
+
+        raw_str_list = [str(x.strftime("%d/%m/%Y") if isinstance(x, dt.date) else ("" if x is None else x)) for x in raw_r]
+
+        if errors:
+            err_cnt += 1
+            preview_rows.append({
+                "row_num": r_idx, "status": "error",
+                "reason": f"Ligne {r_idx} : " + " ; ".join(errors),
+                "name": name or "-", "lot_no": lot_no or "-", "expiry_fr": exp_fr or str(rec.get("expiry") or "-"),
+                "qty": qty if qty is not None else "-", "price": price if price is not None else "-",
+                "raw_row": raw_str_list, "skip": True
+            })
+            continue
+
+        matched_drug = by_ref.get(ref.lower()) if ref else None
+        if not matched_drug:
+            matched_drug = by_name_form.get((name.lower(), form.lower()))
+
+        price_conflict = False
+        old_price = None
+        is_dup_lot = False
+        if matched_drug:
+            if int(matched_drug["price"] or 0) != int(price):
+                price_conflict = True
+                old_price = int(matched_drug["price"] or 0)
+                warnings.append(f"Produit existant (prix actuel {old_price:,} ≠ {price:,} FCFA)".replace(",", " "))
+            if (matched_drug["id"], lot_no.lower()) in lot_set:
+                is_dup_lot = True
+                warnings.append("Même produit + même lot déjà en stock (ignoré par défaut)")
+
+        file_key = ((ref.lower() if ref else f"{name.lower()}|{form.lower()}"), lot_no.lower())
+        if file_key in seen_in_file:
+            is_dup_lot = True
+            warnings.append("Doublon dans le fichier (ignoré par défaut)")
+        seen_in_file.add(file_key)
+
+        if exp_iso < today_iso:
+            warnings.append("Lot déjà périmé (apparaîtra dans Péremptions)")
+
+        status = "warning" if warnings else "ok"
+        if status == "warning":
+            warn_cnt += 1
+        else:
+            ready_cnt += 1
+
+        preview_rows.append({
+            "row_num": r_idx,
+            "status": status,
+            "reason": f"Ligne {r_idx} : " + (" ; ".join(warnings) if warnings else "OK"),
+            "skip": is_dup_lot,
+            "is_dup_lot": is_dup_lot,
+            "price_conflict": price_conflict,
+            "old_price": old_price,
+            "new_price": price,
+            "price_choice": "keep_old",
+            "name": name, "ref": ref, "form": form, "pack": pack, "category": category,
+            "prescription_regime": rx_regime, "vat_regime": vat_regime,
+            "purchase_price": purchase_price, "price": price, "supplier": supplier,
+            "lot_no": lot_no, "expiry_iso": exp_iso, "expiry_fr": exp_fr,
+            "qty": qty, "min_stock": min_stock,
+            "raw_row": raw_str_list
+        })
+
+    return {
+        "filename": filename,
+        "headers": headers,
+        "unknown_columns": unknown_cols,
+        "ready_count": ready_cnt,
+        "warning_count": warn_cnt,
+        "error_count": err_cnt,
+        "valid_count": sum(1 for r in preview_rows if r["status"] != "error" and not r["skip"]),
+        "rows": preview_rows
+    }
+
+def generate_import_errors_xlsx(c, u, headers, error_rows):
+    need_pharmacy(c, u, "receive")
+    import xlsx_utils
+    out_headers = list(headers or IMPORT_TEMPLATE_HEADERS) + ["Erreur"]
+    out_rows = []
+    for er in (error_rows or []):
+        raw_vals = list(er.get("raw_row") or [])
+        while len(raw_vals) < len(out_headers) - 1:
+            raw_vals.append("")
+        out_rows.append(raw_vals[:len(out_headers) - 1] + [er.get("reason", "Erreur")])
+    return xlsx_utils.write_xlsx_bytes(out_headers, out_rows)
+
+def confirm_stock_import(c, u, filename, rows, global_price_mode="keep_old"):
+    need_pharmacy(c, u, "receive")
+    ph = u["pharmacy_id"]
+    bid = u.get("branch_id")
+    ts_now = now()
+    drugs_created = 0
+    lots_added = 0
+    ignored_count = 0
+    total_purchase_value = 0
+
+    with DB_LOCK:
+        existing_drugs = c.execute(
+            "SELECT id, ref, name, form, price FROM drugs WHERE pharmacy_id=?",
+            (ph,)
+        ).fetchall()
+        existing_lots = c.execute(
+            "SELECT drug_id, lot_no FROM lots WHERE pharmacy_id=?",
+            (ph,)
+        ).fetchall()
+        existing_sups = c.execute(
+            "SELECT id, name FROM suppliers WHERE pharmacy_id=?",
+            (ph,)
+        ).fetchall()
+
+        by_ref = {}
+        by_name_form = {}
+        for d in existing_drugs:
+            if (d["ref"] or "").strip():
+                by_ref[(d["ref"] or "").strip().lower()] = dict(d)
+            by_name_form[((d["name"] or "").strip().lower(), (d["form"] or "").strip().lower())] = dict(d)
+        lot_set = {(l["drug_id"], (l["lot_no"] or "").strip().lower()) for l in existing_lots}
+        sup_map = {(s["name"] or "").strip().lower(): s["id"] for s in existing_sups}
+        auto_seq = len(existing_drugs) + 1
+
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            for r in (rows or []):
+                if r.get("status") == "error" or r.get("skip"):
+                    if r.get("status") != "error":
+                        ignored_count += 1
+                    continue
+
+                name = str(r.get("name") or "").strip()
+                form = str(r.get("form") or "").strip()
+                ref = str(r.get("ref") or "").strip()
+                lot_no = str(r.get("lot_no") or "").strip()
+                qty = int(r.get("qty") or 0)
+                price = int(r.get("price") or 0)
+                purchase_price = int(r.get("purchase_price") or 0)
+                supplier = str(r.get("supplier") or "").strip()
+
+                if supplier and supplier.lower() not in sup_map:
+                    sid = c.execute("INSERT INTO suppliers(pharmacy_id, name) VALUES(?,?)", (ph, supplier)).lastrowid
+                    sup_map[supplier.lower()] = sid
+
+                matched = by_ref.get(ref.lower()) if ref else None
+                if not matched:
+                    matched = by_name_form.get((name.lower(), form.lower()))
+
+                if matched:
+                    did = matched["id"]
+                    choice = r.get("price_choice") or global_price_mode
+                    if choice == "use_new" and price > 0 and int(matched["price"] or 0) != price:
+                        c.execute("UPDATE drugs SET price=?, approved_price=? WHERE id=? AND pharmacy_id=?", (price, price, did, ph))
+                        matched["price"] = price
+                else:
+                    if not ref:
+                        ref = f"IMP-{auto_seq:04d}"
+                        auto_seq += 1
+                    did = c.execute("""
+                        INSERT INTO drugs(pharmacy_id, name, generic_name, dosage, form, pack, price, ref, barcode,
+                                          category, min_stock, reorder_threshold, prescription_regime, vat_regime,
+                                          purchase_price, approved_price, cold_chain, main_supplier, active)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,1)
+                    """, (
+                        ph, name, "", "", form, str(r.get("pack") or ""), price, ref, "",
+                        r.get("category") or "Médicament", int(r.get("min_stock") if r.get("min_stock") is not None else 5),
+                        max(10, int(r.get("min_stock") if r.get("min_stock") is not None else 5) * 2),
+                        r.get("prescription_regime") or "free", r.get("vat_regime") or "exempt",
+                        purchase_price, price, supplier
+                    )).lastrowid
+                    new_d = {"id": did, "ref": ref, "name": name, "form": form, "price": price}
+                    by_ref[ref.lower()] = new_d
+                    by_name_form[(name.lower(), form.lower())] = new_d
+                    drugs_created += 1
+
+                if (did, lot_no.lower()) in lot_set:
+                    ignored_count += 1
+                    continue
+
+                exp_iso = str(r.get("expiry_iso") or "")
+                exp_ym = exp_iso[:7]
+                lid = c.execute("""
+                    INSERT INTO lots(pharmacy_id, branch_id, drug_id, lot_no, expiry, expiry_date, qty, purchase_cost, status)
+                    VALUES(?,?,?,?,?,?,?,?,'ok')
+                """, (ph, bid, did, lot_no, exp_ym, exp_iso, qty, purchase_price)).lastrowid
+                lot_set.add((did, lot_no.lower()))
+                c.execute("""
+                    INSERT INTO movements(pharmacy_id, branch_id, lot_id, type, qty, ref, user_id, ts)
+                    VALUES(?,?,?,?,?,?,?,?)
+                """, (ph, bid, lid, "in", qty, f"Import initial ({filename})", u["id"], ts_now))
+                lots_added += 1
+                total_purchase_value += qty * purchase_price
+
+            c.execute("COMMIT")
+        except Exception:
+            c.execute("ROLLBACK")
+            raise
+
+    audit_pharmacy(c, u, "stock_import", {
+        "filename": filename, "drugs_created": drugs_created,
+        "lots_added": lots_added, "ignored_count": ignored_count,
+        "total_purchase_value": total_purchase_value
+    })
+    _PO_SUGG_CACHE.clear()
+    return {
+        "status": "ok",
+        "drugs_created": drugs_created,
+        "lots_added": lots_added,
+        "ignored_count": ignored_count,
+        "total_purchase_value": total_purchase_value
+    }
 
 

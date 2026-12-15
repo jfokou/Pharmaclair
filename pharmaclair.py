@@ -53,7 +53,7 @@ PWA_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" 
   <rect x="116" y="216" width="280" height="80" rx="20" fill="#ffffff"/>
 </svg>"""
 
-SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v13';
+SERVICE_WORKER_JS = """const CACHE_NAME = 'pharmaclair-enterprise-v14';
 const ASSETS = ['/', '/index.html', '/workspace', '/platform-admin', '/manifest.webmanifest', '/icons/icon-192.svg', '/icons/icon-512.svg'];
 
 self.addEventListener('install', (e) => {
@@ -2246,6 +2246,7 @@ HTML_PAGE = """<!DOCTYPE html>
       const drugs = await api('/drugs');
       window.DRUGS_INV = drugs;
       const canEdit = ['owner', 'stock', 'pharmacist', 'branch_manager'].includes(CURRENT_USER.role);
+      const canImport = CURRENT_USER.role === 'owner' || hasPerm('receive');
       const canExport = ['owner', 'accountant', 'auditor'].includes(CURRENT_USER.role);
       document.getElementById('main-content').innerHTML = `
         <div class="card">
@@ -2253,6 +2254,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <span>Stocks et Catalogue des Médicaments</span>
             <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
               ${canExport ? `<a class="btn btn-secondary btn-sm" href="/api/stock/export">📥 Export Valorisé CSV</a>` : ''}
+              ${canImport ? `<button class="btn btn-secondary btn-sm" onclick="openImportStockModal()">📊 Importer Excel</button>` : ''}
               ${canEdit ? `<button class="btn btn-primary btn-sm" onclick="openDrugForm()">+ Nouveau produit</button>` : ''}
             </div>
           </div>
@@ -2401,6 +2403,124 @@ HTML_PAGE = """<!DOCTYPE html>
       });
       document.getElementById('drug-modal').style.display = 'none';
       loadInventoryView();
+    }
+
+    let IMPORT_PREVIEW = null;
+    function openImportStockModal() {
+      IMPORT_PREVIEW = null;
+      showModalHtml('Importer le stock (Excel / CSV)', `
+        <div id="imp-step1">
+          <p style="font-size:0.88rem; color:var(--text-muted); margin-bottom:0.85rem;">
+            Importez votre catalogue et vos lots initiaux depuis un fichier <b>.xlsx</b> ou <b>.csv</b> (5 Mo max).
+          </p>
+          <div style="margin-bottom:0.85rem;">
+            <a class="btn btn-secondary btn-sm" href="/api/stock/import/template">📥 Télécharger le modèle (.xlsx)</a>
+          </div>
+          <div style="margin-bottom:1rem;">
+            <label style="font-size:0.82rem; font-weight:600; display:block; margin-bottom:0.35rem;">Fichier à importer</label>
+            <input type="file" id="imp-file" accept=".xlsx,.csv">
+          </div>
+          <button class="btn btn-primary" style="width:100%;" onclick="previewImportFile()">Analyser le fichier (Étape 2 : Aperçu)</button>
+        </div>
+        <div id="imp-step2" style="display:none;"></div>
+        <div id="imp-step3" style="display:none;"></div>
+      `);
+    }
+    async function previewImportFile() {
+      const inp = document.getElementById('imp-file');
+      const file = inp && inp.files && inp.files[0];
+      if (!file) return showToast('Veuillez sélectionner un fichier .xlsx ou .csv.', 'error');
+      if (file.size > 5 * 1024 * 1024) return showToast('Fichier trop volumineux (5 Mo max).', 'error');
+      const b64 = await new Promise((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => resolve((rd.result || '').split(',')[1] || '');
+        rd.onerror = reject;
+        rd.readAsDataURL(file);
+      });
+      const res = await api('/api/stock/import/preview', 'POST', { filename: file.name, content_b64: b64 });
+      IMPORT_PREVIEW = res;
+      renderImportPreview();
+    }
+    function renderImportPreview() {
+      const p = IMPORT_PREVIEW;
+      if (!p) return;
+      document.getElementById('imp-step1').style.display = 'none';
+      const s2 = document.getElementById('imp-step2');
+      s2.style.display = 'block';
+      const hasPriceConflict = (p.rows || []).some(r => r.price_conflict);
+      const unkNote = (p.unknown_columns && p.unknown_columns.length)
+        ? `<div style="font-size:0.8rem; color:#92400e; background:#fef3c7; padding:0.45rem 0.65rem; border-radius:6px; margin-bottom:0.65rem;">Colonnes inconnues ignorées : ${p.unknown_columns.join(', ')}</div>` : '';
+      const priceBar = hasPriceConflict
+        ? `<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.65rem; font-size:0.82rem; background:#fffbeb; padding:0.5rem 0.65rem; border-radius:6px;">
+            <b>Conflit de prix de vente :</b>
+            <select id="imp-price-mode" style="width:auto;" onchange="IMPORT_PREVIEW.global_price_mode=this.value">
+              <option value="keep_old">Garder l'ancien prix</option>
+              <option value="use_new">Prendre le nouveau prix</option>
+            </select>
+          </div>` : '';
+      s2.innerHTML = `
+        <div style="font-weight:700; font-size:0.95rem; margin-bottom:0.6rem;">
+          ${p.ready_count} ligne(s) prête(s) · ${p.warning_count} avertissement(s) · ${p.error_count} erreur(s)
+        </div>
+        ${unkNote}${priceBar}
+        <div style="max-height:300px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:0.85rem;">
+          <table style="font-size:0.78rem;">
+            <thead><tr><th>Ligne</th><th>Produit</th><th>Lot</th><th>Exp.</th><th>Qté</th><th>PV</th><th>Statut</th></tr></thead>
+            <tbody>${(p.rows || []).map(r => {
+              const bg = r.status === 'error' ? '#fef2f2' : (r.status === 'warning' ? '#fffbeb' : '#ecfdf5');
+              const fg = r.status === 'error' ? '#b91c1c' : (r.status === 'warning' ? '#92400e' : '#065f46');
+              return `<tr style="background:${bg}; color:${fg};">
+                <td>${r.row_num}</td><td><b>${r.name}</b></td><td>${r.lot_no}</td><td>${r.expiry_fr}</td><td>${r.qty}</td><td>${r.price}</td><td>${r.reason}</td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table>
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" onclick="openImportStockModal()">← Retour</button>
+          ${p.error_count > 0 ? `<button class="btn btn-secondary btn-sm" onclick="downloadImportErrors()">📥 Télécharger les erreurs (.xlsx)</button>` : ''}
+          <button class="btn btn-primary" style="flex:1;" ${p.valid_count===0?'disabled':''} onclick="confirmImportStock()">Importer les ${p.valid_count} ligne(s) valide(s)</button>
+        </div>
+      `;
+    }
+    async function downloadImportErrors() {
+      const p = IMPORT_PREVIEW;
+      if (!p) return;
+      const errRows = (p.rows || []).filter(r => r.status === 'error');
+      const res = await fetch('/api/stock/import/errors_xlsx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN || '' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ headers: p.headers, error_rows: errRows })
+      });
+      if (!res.ok) return showToast('Erreur téléchargement fichier erreurs.', 'error');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'erreurs_import_stock.xlsx';
+      a.click();
+    }
+    async function confirmImportStock() {
+      const p = IMPORT_PREVIEW;
+      if (!p) return;
+      const gMode = document.getElementById('imp-price-mode')?.value || 'keep_old';
+      const res = await api('/api/stock/import/confirm', 'POST', {
+        filename: p.filename, rows: p.rows, global_price_mode: gMode
+      });
+      document.getElementById('imp-step2').style.display = 'none';
+      const s3 = document.getElementById('imp-step3');
+      s3.style.display = 'block';
+      s3.innerHTML = `
+        <div style="background:#ecfdf5; border:1px solid #a7f3d0; padding:1rem; border-radius:8px; margin-bottom:1rem;">
+          <div style="font-weight:800; color:#065f46; font-size:1.05rem; margin-bottom:0.5rem;">✅ Import terminé avec succès</div>
+          <div style="font-size:0.9rem; line-height:1.6;">
+            • Produits créés : <b>${res.drugs_created}</b><br>
+            • Lots ajoutés : <b>${res.lots_added}</b><br>
+            • Lignes ignorées : <b>${res.ignored_count}</b><br>
+            • Valeur d'achat importée : <b>${fmtFCFA(res.total_purchase_value)}</b>
+          </div>
+        </div>
+        <button class="btn btn-primary" style="width:100%;" onclick="document.getElementById('info-modal').style.display='none'; loadInventoryView();">Fermer et voir le stock</button>
+      `;
     }
 
     async function viewAllLots(drugId, drugName) {
@@ -3063,7 +3183,7 @@ def make_handler(c):
             if extra_headers:
                 for hk, hv in extra_headers:
                     self.send_header(hk, hv)
-            b = data.encode("utf-8") if isinstance(data, str) else json.dumps(data).encode("utf-8")
+            b = data if isinstance(data, (bytes, bytearray)) else (data.encode("utf-8") if isinstance(data, str) else json.dumps(data).encode("utf-8"))
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
@@ -3300,6 +3420,26 @@ def make_handler(c):
                     return self._send(200, {"drug_id": pharmacy_ops.upsert_drug(c, u, body)})
                 if method == "GET" and path == "/api/stock/export":
                     return self._send(200, pharmacy_ops.export_stock_valuation_csv(c, u), "text/csv; charset=utf-8")
+                if method == "GET" and path == "/api/stock/import/template":
+                    return self._send(
+                        200,
+                        pharmacy_ops.generate_import_template_xlsx(c, u),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        extra_headers=[("Content-Disposition", 'attachment; filename="modele_import_stock.xlsx"')]
+                    )
+                if method == "POST" and path == "/api/stock/import/preview":
+                    import base64 as _b64
+                    raw_bytes = _b64.b64decode(body.get("content_b64", ""))
+                    return self._send(200, pharmacy_ops.preview_stock_import(c, u, body.get("filename", "import.xlsx"), raw_bytes))
+                if method == "POST" and path == "/api/stock/import/errors_xlsx":
+                    return self._send(
+                        200,
+                        pharmacy_ops.generate_import_errors_xlsx(c, u, body.get("headers", []), body.get("error_rows", [])),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        extra_headers=[("Content-Disposition", 'attachment; filename="erreurs_import_stock.xlsx"')]
+                    )
+                if method == "POST" and path == "/api/stock/import/confirm":
+                    return self._send(200, pharmacy_ops.confirm_stock_import(c, u, body.get("filename", "import.xlsx"), body.get("rows", []), body.get("global_price_mode", "keep_old")))
                 if method == "GET" and path == "/api/insurers":
                     return self._send(200, pharmacy_ops.list_insurers(c, u))
                 if method == "POST" and path == "/api/insurers/create":
